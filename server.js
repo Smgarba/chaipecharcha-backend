@@ -1,0 +1,2748 @@
+import "dotenv/config";
+import crypto from "node:crypto";
+import http from "node:http";
+import path from "node:path";
+import express from "express";
+import { Server as SocketIOServer } from "socket.io";
+import { getMongoStatus } from "./config/db.js";
+import {
+  AGREEMENT_TEMPLATE_SECTIONS,
+  FESTIVAL_PRESETS,
+  hashPassword,
+  isAdminRole,
+  PROFESSIONAL_FIELDS,
+  sanitizeUser,
+  store,
+  verifyPassword
+} from "./store.js";
+const BACKEND_ONLY = process.argv.includes("--backend-only") || process.env.BACKEND_ONLY === "true";
+const PORT = Number(process.env.PORT) || (BACKEND_ONLY ? 4e3 : 3e3);
+const SESSION_COOKIE_NAME = "itn_session";
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+function signToken(userId) {
+  const payload = {
+    uid: userId,
+    exp: Date.now() + 7 * 24 * 60 * 60 * 1e3
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), "utf-8").toString("base64url");
+  const sig = crypto.createHmac("sha256", SESSION_SECRET).update(encoded).digest("base64url");
+  return `${encoded}.${sig}`;
+}
+function verifyToken(token) {
+  if (!token || !token.includes(".")) return null;
+  const [encoded, sig] = token.split(".", 2);
+  if (!encoded || !sig) return null;
+  const expected = crypto.createHmac("sha256", SESSION_SECRET).update(encoded).digest("base64url");
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf-8"));
+    if (!parsed.uid || typeof parsed.exp !== "number" || parsed.exp < Date.now()) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+function parseCookies(cookieHeader) {
+  const result = {};
+  if (!cookieHeader) return result;
+  for (const part of cookieHeader.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = decodeURIComponent(part.slice(idx + 1).trim());
+    result[key] = val;
+  }
+  return result;
+}
+function extractToken(req) {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith("Bearer ")) {
+    return authHeader.slice(7).trim();
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  return cookies[SESSION_COOKIE_NAME];
+}
+function setSessionCookie(res, token) {
+  const isProd = process.env.NODE_ENV === "production";
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    "Path=/",
+    "HttpOnly",
+    "Max-Age=604800",
+    isProd ? "SameSite=None; Secure; Partitioned" : "SameSite=Lax"
+  ];
+  res.setHeader("Set-Cookie", attrs.join("; "));
+}
+function clearSessionCookie(res) {
+  const isProd = process.env.NODE_ENV === "production";
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=`,
+    "Path=/",
+    "HttpOnly",
+    "Max-Age=0",
+    isProd ? "SameSite=None; Secure; Partitioned" : "SameSite=Lax"
+  ];
+  res.setHeader("Set-Cookie", attrs.join("; "));
+}
+function attachUser(req, _res, next) {
+  const token = extractToken(req);
+  const payload = verifyToken(token);
+  if (payload) {
+    const found = store.db.users.find((u) => u.id === payload.uid);
+    if (found) {
+      req.authUser = found;
+    }
+  }
+  next();
+}
+function requireAuth(req, res, next) {
+  if (!req.authUser) {
+    res.status(401).json({ error: "Authentication required. Please sign in." });
+    return;
+  }
+  next();
+}
+function requireAdmin(req, res, next) {
+  if (!req.authUser) {
+    res.status(401).json({ error: "Admin authentication required." });
+    return;
+  }
+  if (!isAdminRole(req.authUser.role)) {
+    res.status(403).json({ error: "Forbidden: DB-verified admin or staff role required." });
+    return;
+  }
+  next();
+}
+function recordAudit(actor, action, target, details) {
+  store.db.auditLogs.unshift({
+    id: `aud_${crypto.randomUUID().slice(0, 8)}`,
+    actorId: actor.id,
+    actorName: actor.fullName,
+    actorRole: actor.role,
+    action,
+    target,
+    timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+    details
+  });
+  if (store.db.auditLogs.length > 250) {
+    store.db.auditLogs = store.db.auditLogs.slice(0, 250);
+  }
+}
+function createNotification(userId, title, body, route) {
+  store.db.notifications.unshift({
+    id: `not_${crypto.randomUUID().slice(0, 8)}`,
+    userId,
+    title,
+    body,
+    route,
+    read: false,
+    createdAt: (/* @__PURE__ */ new Date()).toISOString()
+  });
+}
+function recordActivity(io, actor, area, action, summary) {
+  const entry = {
+    id: `act_${crypto.randomUUID().slice(0, 8)}`,
+    userId: actor?.id,
+    actorName: actor?.fullName || "Guest User",
+    actorHandle: actor?.email || "guest@chaipecharcha.in",
+    area,
+    action,
+    summary,
+    at: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  if (!Array.isArray(store.db.activities)) store.db.activities = [];
+  store.db.activities.unshift(entry);
+  if (store.db.activities.length > 400) {
+    store.db.activities = store.db.activities.slice(0, 400);
+  }
+  if (io) {
+    io.emit("activity:logged", { activity: entry });
+  }
+}
+function isSuspiciousPhone(cleanPhone) {
+  if (!/^[6-9]\d{9}$/.test(cleanPhone)) return true;
+  if (/^(\d)\1{9}$/.test(cleanPhone)) return true;
+  const badSamples = /* @__PURE__ */ new Set([
+    "9876543210",
+    "9123456789",
+    "9988776655",
+    "9000000000",
+    "8000000000",
+    "7000000000",
+    "6000000000",
+    "9999988888"
+  ]);
+  if (badSamples.has(cleanPhone)) return true;
+  return false;
+}
+function generateWhatsAppOtp() {
+  const secret = process.env.WHATSAPP_VERIFY_TOKEN || "itn-whatsapp-secret";
+  const digest = crypto.createHmac("sha256", secret).update(crypto.randomUUID()).digest();
+  const num = digest.readUInt32BE(0) % 9e5 + 1e5;
+  return String(num);
+}
+function creditWallet(user, coins, reason, io, allowNegative = false) {
+  const next = (user.walletCoins || 0) + coins;
+  user.walletCoins = allowNegative ? next : Math.max(0, next);
+  if (!Array.isArray(user.walletHistory)) user.walletHistory = [];
+  user.walletHistory.unshift({
+    id: `wl_${crypto.randomUUID().slice(0, 6)}`,
+    amount: coins,
+    reason,
+    at: (/* @__PURE__ */ new Date()).toISOString()
+  });
+  if (io) {
+    io.emit("wallet:updated", {
+      userId: user.id,
+      walletCoins: user.walletCoins,
+      walletHistory: user.walletHistory
+    });
+    io.emit("user:updated", { user: sanitizeUser(user) });
+  }
+}
+function computeCouponDiscount(coupon, items, subtotal, userId, phone) {
+  if (!coupon.active) return { valid: false, discount: 0, cashbackCoins: 0, reason: "Coupon is currently inactive." };
+  if (coupon.expiresAt && new Date(coupon.expiresAt).getTime() < Date.now() - 864e5) {
+    return { valid: false, discount: 0, cashbackCoins: 0, reason: "Coupon has expired." };
+  }
+  if (subtotal < coupon.minSubtotal) {
+    return { valid: false, discount: 0, cashbackCoins: 0, reason: `Minimum subtotal \u20B9${coupon.minSubtotal} required.` };
+  }
+  const cleanPhone = String(phone || "").replace(/\D/g, "");
+  if (coupon.oneTimePerUser) {
+    if (userId && coupon.usedByUserIds.includes(userId)) {
+      return { valid: false, discount: 0, cashbackCoins: 0, reason: "This 1-time coupon has already been redeemed on your account." };
+    }
+    if (cleanPhone.length >= 10 && Array.isArray(coupon.usedByPhones) && coupon.usedByPhones.includes(cleanPhone)) {
+      return { valid: false, discount: 0, cashbackCoins: 0, reason: "This 1-time coupon has already been used with this mobile number." };
+    }
+  }
+  if (coupon.type === "CASHBACK") {
+    const coins = Math.min(coupon.value, coupon.maxDiscount || coupon.value);
+    return { valid: true, discount: 0, cashbackCoins: Math.round(coins) };
+  }
+  if (coupon.type === "ITEM_WISE" && coupon.applicableSkus.length > 0) {
+    const eligibleSum = items.filter((i) => coupon.applicableSkus.includes(i.sku)).reduce((acc, i) => acc + i.lineTotal, 0);
+    if (eligibleSum <= 0) {
+      return { valid: false, discount: 0, cashbackCoins: 0, reason: "Add eligible items to use this item-wise coupon." };
+    }
+    const disc = Math.min(coupon.value, eligibleSum, coupon.maxDiscount || coupon.value);
+    return { valid: true, discount: Math.round(disc), cashbackCoins: 0 };
+  }
+  if (coupon.type === "PERCENTAGE") {
+    const raw = subtotal * coupon.value / 100;
+    const disc = Math.min(raw, coupon.maxDiscount || raw);
+    return { valid: true, discount: Math.round(disc), cashbackCoins: 0 };
+  }
+  return { valid: true, discount: Math.min(coupon.value, subtotal), cashbackCoins: 0 };
+}
+async function startServer() {
+  await store.initDatabase();
+  const app = express();
+  app.set("trust proxy", 1);
+  const configuredOrigins = (process.env.FRONTEND_URL || "")
+    .split(",")
+    .map((o) => o.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+  app.use((req, res, next) => {
+    const reqOrigin = req.headers.origin;
+    const normalizedOrigin = typeof reqOrigin === "string" ? reqOrigin.replace(/\/+$/, "") : "";
+    const isLocalOrigin = typeof reqOrigin === "string" && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(reqOrigin);
+    const reqHost = req.get("x-forwarded-host") || req.get("host");
+    const isSameHost = typeof reqOrigin === "string" && Boolean(reqHost) && reqOrigin.endsWith(`://${reqHost}`);
+    if (reqOrigin && (configuredOrigins.includes(normalizedOrigin) || isLocalOrigin || isSameHost)) {
+      res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader("Access-Control-Allow-Credentials", "true");
+      res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization");
+    }
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+  app.use(express.json({ limit: "10mb" }));
+  app.use(attachUser);
+  const server = http.createServer(app);
+  const io = new SocketIOServer(server, {
+    cors: { origin: true, credentials: true }
+  });
+  io.on("connection", (socket) => {
+    socket.on("join:admin", () => socket.join("admin"));
+    socket.on("join:partner", (partnerId) => {
+      if (partnerId) socket.join(`partner:${partnerId}`);
+    });
+    socket.on("join:ticket", (ticketId) => {
+      if (ticketId) socket.join(`ticket:${ticketId}`);
+    });
+  });
+  const emitOrdersUpdated = () => {
+    io.emit("orders:updated", { at: Date.now() });
+  };
+  app.get("/api/health", (_req, res) => {
+    res.json({
+      ok: true,
+      stack: "MERN",
+      service: "chai-pe-charcha-itn",
+      db: getMongoStatus(),
+      time: (/* @__PURE__ */ new Date()).toISOString()
+    });
+  });
+  app.get("/api/auth/me", (req, res) => {
+    if (!req.authUser) {
+      res.json({ user: null });
+      return;
+    }
+    res.json({ user: sanitizeUser(req.authUser) });
+  });
+  app.post("/api/auth/register", (req, res) => {
+    const {
+      fullName,
+      username,
+      password,
+      phone,
+      contactEmail,
+      country = "India",
+      preferredLanguage = "Hindi / English",
+      referredByCode
+    } = req.body || {};
+    if (!fullName || typeof fullName !== "string" || fullName.trim().length < 2) {
+      res.status(400).json({ error: "Full name is required." });
+      return;
+    }
+    const cleanUsername = String(username || "").trim().toLowerCase().replace(/@chaipecharcha\.in$/, "").replace(/@idealy\.in$/, "").replace(/[^a-z0-9._-]/g, "");
+    if (cleanUsername.length < 3) {
+      res.status(400).json({ error: "Username must be at least 3 alphanumeric characters." });
+      return;
+    }
+    const cleanPhone = String(phone || "").replace(/\D/g, "");
+    if (cleanPhone.length < 10) {
+      res.status(400).json({ error: "Valid 10-digit mobile number is required." });
+      return;
+    }
+    if (!password || String(password).length < 6) {
+      res.status(400).json({ error: "Password must be at least 6 characters." });
+      return;
+    }
+    const generatedEmail = `${cleanUsername}@chaipecharcha.in`;
+    const exists = store.db.users.find(
+      (u) => u.username === cleanUsername || u.email.toLowerCase() === generatedEmail
+    );
+    if (exists) {
+      res.status(409).json({ error: `${generatedEmail} is already taken. Try another username.` });
+      return;
+    }
+    const { passwordHash, salt } = hashPassword(String(password));
+    const refCode = `${cleanUsername.slice(0, 6).toUpperCase()}${Math.floor(10 + Math.random() * 89)}`;
+    const newUserId = `usr_${crypto.randomUUID().slice(0, 8)}`;
+    const otp = generateWhatsAppOtp();
+    const suspicious = isSuspiciousPhone(cleanPhone);
+    const newUser = {
+      id: newUserId,
+      fullName: fullName.trim(),
+      username: cleanUsername,
+      email: generatedEmail,
+      contactEmail: contactEmail ? String(contactEmail).trim() : void 0,
+      phone: cleanPhone,
+      role: "customer",
+      country: String(country),
+      preferredLanguage: String(preferredLanguage),
+      location: "Indore, MP",
+      bio: "Member at Chai Pe Charcha \u2014 Powered by ITN.",
+      education: "",
+      professionalBackground: "",
+      skills: [],
+      interests: [],
+      experience: "",
+      portfolioLinks: [],
+      socialLinks: {},
+      languages: [String(preferredLanguage)],
+      followingIds: [],
+      connectedIds: [],
+      blockedIds: [],
+      referralCode: refCode,
+      referredByCode: referredByCode ? String(referredByCode).trim().toUpperCase() : void 0,
+      freeChaiCredits: 0,
+      walletDiscount: 0,
+      walletCoins: 0,
+      walletUpiId: `${cleanUsername}.wallet@chaipecharcha.in`,
+      walletHistory: [],
+      phoneVerified: false,
+      penaltyPoints: 0,
+      codCancelCount: 0,
+      codBlocked: false,
+      prepaidOrdersSinceCodBlock: 0,
+      isBlocked: false,
+      isRestricted: false,
+      seenStoryIds: [],
+      whatsappVerifyCode: otp,
+      createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+      passwordHash,
+      salt
+    };
+    if (suspicious) {
+      newUser.penaltyPoints = 1;
+      creditWallet(newUser, -1, "Suspicious/Fake Mobile Pattern Penalty (-1 Coin)", io, true);
+    }
+    if (referredByCode && typeof referredByCode === "string") {
+      const cleanRef = referredByCode.trim().toUpperCase();
+      const referrer = store.db.users.find((u) => u.referralCode.toUpperCase() === cleanRef);
+      if (referrer) {
+        creditWallet(newUser, 10, `Welcome Referral Bonus (Code: ${referrer.referralCode})`, io);
+        newUser.walletDiscount = 10;
+        store.db.referrals.unshift({
+          id: `ref_${crypto.randomUUID().slice(0, 8)}`,
+          referrerUserId: referrer.id,
+          referrerCode: referrer.referralCode,
+          friendUserId: newUser.id,
+          friendName: fullName.trim(),
+          friendPhone: cleanPhone,
+          status: "Qualified",
+          createdAt: (/* @__PURE__ */ new Date()).toISOString()
+        });
+        const qualifiedCount = store.db.referrals.filter(
+          (r) => r.referrerUserId === referrer.id && r.status === "Qualified"
+        ).length;
+        if (qualifiedCount % 2 === 0) {
+          creditWallet(
+            referrer,
+            40,
+            `2 Friends Joined via Referral Link (2 Free Chais = 40 Coins)`,
+            io
+          );
+          referrer.freeChaiCredits += 2;
+          createNotification(
+            referrer.id,
+            "40 Wallet Coins Credited!",
+            "2 friends joined using your referral link. 40 Wallet Coins (2 Free Chais) added directly to your Wallet.",
+            "/"
+          );
+          io.emit("referral:reward_unlocked", { userId: referrer.id });
+        }
+      }
+    }
+    store.db.users.push(newUser);
+    recordActivity(
+      io,
+      newUser,
+      "auth",
+      "USER_REGISTERED",
+      `Registered ${newUser.email} (${suspicious ? "flagged fake mobile -1 penalty" : "awaiting WhatsApp verification"})`
+    );
+    store.save();
+    const token = signToken(newUser.id);
+    setSessionCookie(res, token);
+    const waLink = `https://wa.me/91${cleanPhone}?text=${encodeURIComponent(
+      `Chai Pe Charcha Verification Code: ${otp} for ${generatedEmail}`
+    )}`;
+    res.status(201).json({
+      user: sanitizeUser(newUser),
+      token,
+      whatsappVerify: {
+        required: true,
+        phone: cleanPhone,
+        suspicious,
+        waLink,
+        bonusCoins: 10,
+        message: suspicious ? "Suspicious phone pattern detected (-1 Coin penalty). Update with a valid 10-digit WhatsApp number to claim +10 Coins." : "Send your verification ping on WhatsApp and enter the 6-digit code to earn +10 Coins.",
+        devCodePreview: otp
+      }
+    });
+  });
+  app.post("/api/auth/whatsapp/request", requireAuth, (req, res) => {
+    const me = req.authUser;
+    const cleanPhone = String(req.body?.phone || me.phone || "").replace(/\D/g, "");
+    if (cleanPhone.length !== 10) {
+      res.status(400).json({ error: "Enter a valid 10-digit mobile number for WhatsApp verification." });
+      return;
+    }
+    me.phone = cleanPhone;
+    const otp = generateWhatsAppOtp();
+    me.whatsappVerifyCode = otp;
+    const suspicious = isSuspiciousPhone(cleanPhone);
+    if (suspicious) {
+      me.penaltyPoints = (me.penaltyPoints || 0) + 1;
+      creditWallet(me, -1, "Fake/Invalid Mobile Penalty (-1 Coin)", io, true);
+      recordActivity(io, me, "wallet", "FAKE_NUMBER_PENALTY", `Detected suspicious mobile ${cleanPhone}: -1 coin penalty`);
+    }
+    store.save();
+    const waLink = `https://wa.me/91${cleanPhone}?text=${encodeURIComponent(
+      `Chai Pe Charcha Verification Code: ${otp} for ${me.email}`
+    )}`;
+    res.json({
+      phone: cleanPhone,
+      suspicious,
+      waLink,
+      bonusCoins: 10,
+      message: "WhatsApp verification link ready.",
+      devCodePreview: otp,
+      user: sanitizeUser(me)
+    });
+  });
+  app.post("/api/auth/whatsapp/verify", requireAuth, (req, res) => {
+    const me = req.authUser;
+    const code = String(req.body?.code || "").trim();
+    const cleanPhone = String(req.body?.phone || me.phone || "").replace(/\D/g, "");
+    if (isSuspiciousPhone(cleanPhone)) {
+      me.penaltyPoints = (me.penaltyPoints || 0) + 1;
+      creditWallet(me, -1, "Fake/Invalid Mobile Verification Attempt (-1 Coin Penalty)", io, true);
+      recordActivity(io, me, "wallet", "FAKE_NUMBER_PENALTY", `Failed realistic mobile check (${cleanPhone}): -1 coin`);
+      store.save();
+      res.status(400).json({
+        error: "Fake or invalid mobile number pattern detected! -1 Wallet Coin penalty applied.",
+        user: sanitizeUser(me)
+      });
+      return;
+    }
+    if (!me.whatsappVerifyCode || code !== me.whatsappVerifyCode) {
+      me.penaltyPoints = (me.penaltyPoints || 0) + 1;
+      creditWallet(me, -1, "Failed WhatsApp Verification Code (-1 Coin Penalty)", io, true);
+      store.save();
+      res.status(400).json({
+        error: "Incorrect WhatsApp verification code. -1 Wallet Coin penalty applied.",
+        user: sanitizeUser(me)
+      });
+      return;
+    }
+    const alreadyVerified = Boolean(me.phoneVerified);
+    me.phone = cleanPhone;
+    me.phoneVerified = true;
+    me.whatsappVerifyCode = void 0;
+    if (!alreadyVerified) {
+      creditWallet(me, 10, "Signup & WhatsApp Mobile Verification Bonus (+10 Coins)", io);
+      recordActivity(io, me, "wallet", "SIGNUP_WHATSAPP_BONUS", `Verified WhatsApp ${cleanPhone} & credited +10 Coins`);
+    }
+    store.save();
+    io.emit("user:updated", { user: sanitizeUser(me) });
+    res.json({
+      verified: true,
+      bonusCredited: alreadyVerified ? 0 : 10,
+      message: alreadyVerified ? "WhatsApp mobile verified!" : "WhatsApp verified! +10 Tapri Wallet Coins credited.",
+      user: sanitizeUser(me)
+    });
+  });
+  app.post("/api/auth/login", (req, res) => {
+    const { identifier, password } = req.body || {};
+    const rawId = String(identifier || "").trim().toLowerCase();
+    if (!rawId || !password) {
+      res.status(400).json({ error: "Username/@chaipecharcha.in ID and password are required." });
+      return;
+    }
+    const normalizedEmail = rawId.includes("@") ? rawId : `${rawId}@chaipecharcha.in`;
+    const user = store.db.users.find(
+      (u) => u.email.toLowerCase() === normalizedEmail || u.username.toLowerCase() === rawId
+    );
+    if (!user || !verifyPassword(String(password), user.passwordHash, user.salt)) {
+      res.status(401).json({ error: "Invalid credentials. Check your @chaipecharcha.in ID and password." });
+      return;
+    }
+    if (user.isBlocked) {
+      res.status(403).json({ error: "This account has been blocked by the Admin team." });
+      return;
+    }
+    const token = signToken(user.id);
+    setSessionCookie(res, token);
+    recordActivity(io, user, "auth", "USER_LOGIN", `${user.email} signed in`);
+    store.save();
+    res.json({ user: sanitizeUser(user), token });
+  });
+  app.post("/api/auth/logout", (_req, res) => {
+    clearSessionCookie(res);
+    res.json({ ok: true });
+  });
+  app.post("/api/auth/reset-password", (req, res) => {
+    const { identifier, phone, newPassword } = req.body || {};
+    const rawId = String(identifier || "").trim().toLowerCase();
+    const cleanPhone = String(phone || "").replace(/\D/g, "");
+    if (!rawId || cleanPhone.length < 10 || !newPassword || String(newPassword).length < 6) {
+      res.status(400).json({ error: "Provide your @chaipecharcha.in ID, registered phone, and a 6+ char password." });
+      return;
+    }
+    const normalizedEmail = rawId.includes("@") ? rawId : `${rawId}@chaipecharcha.in`;
+    const user = store.db.users.find(
+      (u) => (u.email.toLowerCase() === normalizedEmail || u.username.toLowerCase() === rawId) && u.phone === cleanPhone
+    );
+    if (!user) {
+      res.status(404).json({ error: "No matching account found for that ID and phone number." });
+      return;
+    }
+    const creds = hashPassword(String(newPassword));
+    user.passwordHash = creds.passwordHash;
+    user.salt = creds.salt;
+    store.save();
+    res.json({ ok: true, message: "Password updated cleanly. You may now sign in." });
+  });
+  app.patch("/api/users/me", requireAuth, (req, res) => {
+    const user = req.authUser;
+    const allowedFields = [
+      "fullName",
+      "bio",
+      "location",
+      "education",
+      "professionalBackground",
+      "experience",
+      "preferredLanguage",
+      "country",
+      "contactEmail"
+    ];
+    for (const field of allowedFields) {
+      if (typeof req.body?.[field] === "string") {
+        user[field] = req.body[field].trim();
+      }
+    }
+    if (Array.isArray(req.body?.skills)) {
+      user.skills = req.body.skills.map((s) => String(s).trim()).filter(Boolean);
+    }
+    if (Array.isArray(req.body?.interests)) {
+      user.interests = req.body.interests.map((s) => String(s).trim()).filter(Boolean);
+    }
+    if (Array.isArray(req.body?.portfolioLinks)) {
+      user.portfolioLinks = req.body.portfolioLinks.map((s) => String(s).trim()).filter(Boolean);
+    }
+    if (Array.isArray(req.body?.languages)) {
+      user.languages = req.body.languages.map((s) => String(s).trim()).filter(Boolean);
+    }
+    store.save();
+    res.json({ user: sanitizeUser(user) });
+  });
+  app.get("/api/users", (req, res) => {
+    const blocked = new Set(req.authUser?.blockedIds || []);
+    const list = store.db.users.filter((u) => !blocked.has(u.id)).map((u) => sanitizeUser(u));
+    res.json({ users: list });
+  });
+  app.post("/api/users/:id/follow", requireAuth, (req, res) => {
+    const me = req.authUser;
+    const targetId = req.params.id;
+    if (targetId === me.id) {
+      res.status(400).json({ error: "Cannot follow yourself." });
+      return;
+    }
+    const idx = me.followingIds.indexOf(targetId);
+    if (idx === -1) {
+      me.followingIds.push(targetId);
+      createNotification(targetId, "New follower", `${me.fullName} (${me.email}) started following you.`, "/community?tab=people");
+    } else {
+      me.followingIds.splice(idx, 1);
+    }
+    store.save();
+    res.json({ user: sanitizeUser(me) });
+  });
+  app.post("/api/users/:id/connect", requireAuth, (req, res) => {
+    const me = req.authUser;
+    const target = store.db.users.find((u) => u.id === req.params.id);
+    if (!target || target.id === me.id) {
+      res.status(404).json({ error: "Member not found." });
+      return;
+    }
+    if (!me.connectedIds.includes(target.id)) me.connectedIds.push(target.id);
+    if (!target.connectedIds.includes(me.id)) target.connectedIds.push(me.id);
+    createNotification(target.id, "Connection established", `${me.fullName} connected with you on Chai Pe Charcha.`, "/community?tab=people");
+    store.save();
+    res.json({ user: sanitizeUser(me) });
+  });
+  app.post("/api/users/:id/block", requireAuth, (req, res) => {
+    const me = req.authUser;
+    if (req.params.id === me.id) return void res.status(400).json({ error: "Cannot block yourself." });
+    if (!me.blockedIds.includes(req.params.id)) me.blockedIds.push(req.params.id);
+    const target = store.db.users.find((u) => u.id === req.params.id);
+    recordActivity(io, me, "charcha", "USER_BLOCKED_MEMBER", `Blocked ${target?.email || req.params.id}`);
+    store.save();
+    io.emit("user:updated", { user: sanitizeUser(me) });
+    res.json({ user: sanitizeUser(me) });
+  });
+  app.post("/api/users/:id/unblock", requireAuth, (req, res) => {
+    const me = req.authUser;
+    me.blockedIds = me.blockedIds.filter((id) => id !== req.params.id);
+    store.save();
+    io.emit("user:updated", { user: sanitizeUser(me) });
+    res.json({ user: sanitizeUser(me) });
+  });
+  app.get("/api/bootstrap", (_req, res) => {
+    res.json({
+      storeSettings: store.db.storeSettings,
+      festivalTheme: store.db.festivalTheme,
+      festivalPresets: Object.values(FESTIVAL_PRESETS),
+      heroSlides: store.db.heroSlides.filter((s) => s.active).sort((a, b) => a.sortOrder - b.sortOrder),
+      musicLibrary: store.db.musicLibrary,
+      menuItems: store.db.menuItems,
+      stories: store.db.stories,
+      banners: store.db.banners.filter((b) => b.active),
+      publicCoupons: store.db.coupons.filter((c) => c.active).map(({ id, code, title, type, value, minSubtotal, maxDiscount, applicableSkus, termsAndConditions, oneTimePerUser }) => ({
+        id,
+        code,
+        title,
+        type,
+        value,
+        minSubtotal,
+        maxDiscount,
+        applicableSkus,
+        termsAndConditions,
+        oneTimePerUser
+      })),
+      professionalFields: PROFESSIONAL_FIELDS
+    });
+  });
+  app.post("/api/coupons/validate", (req, res) => {
+    const { code, items = [], subtotal = 0, phone, usingWalletCoins = false } = req.body || {};
+    if (Boolean(usingWalletCoins)) {
+      res.status(400).json({ error: "Wallet coins and coupon codes cannot be used together. Uncheck Wallet Coins to apply a coupon." });
+      return;
+    }
+    const cleanCode = String(code || "").trim().toUpperCase();
+    const coupon = store.db.coupons.find((c) => c.code.toUpperCase() === cleanCode);
+    if (!coupon) {
+      res.status(404).json({ error: "Invalid coupon code." });
+      return;
+    }
+    const result = computeCouponDiscount(
+      coupon,
+      items,
+      Number(subtotal),
+      req.authUser?.id,
+      phone || req.authUser?.phone
+    );
+    if (!result.valid) {
+      res.status(400).json({ error: result.reason });
+      return;
+    }
+    res.json({
+      coupon: {
+        code: coupon.code,
+        title: coupon.title,
+        type: coupon.type,
+        termsAndConditions: coupon.termsAndConditions,
+        oneTimePerUser: coupon.oneTimePerUser
+      },
+      discountAmount: result.discount,
+      cashbackCoins: result.cashbackCoins
+    });
+  });
+  app.get("/api/referrals/me", requireAuth, (req, res) => {
+    const me = req.authUser;
+    const myReferrals = store.db.referrals.filter((r) => r.referrerUserId === me.id);
+    res.json({
+      referralCode: me.referralCode,
+      freeChaiCredits: me.freeChaiCredits,
+      walletDiscount: me.walletDiscount,
+      walletCoins: me.walletCoins,
+      walletUpiId: me.walletUpiId,
+      walletHistory: me.walletHistory || [],
+      referrals: myReferrals
+    });
+  });
+  app.get("/api/orders/mine", (req, res) => {
+    if (req.authUser) {
+      const userOrders = store.db.orders.filter((o) => o.userId === req.authUser.id || o.customerPhone === req.authUser.phone).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      res.json({ orders: userOrders });
+      return;
+    }
+    const phone = String(req.query.phone || "").replace(/\D/g, "");
+    const orderNumber = String(req.query.orderNumber || "").trim().toUpperCase();
+    if (phone.length >= 10 && orderNumber) {
+      const matched = store.db.orders.filter(
+        (o) => o.customerPhone.replace(/\D/g, "") === phone && o.orderNumber.toUpperCase() === orderNumber
+      );
+      res.json({ orders: matched });
+      return;
+    }
+    if (phone.length >= 10) {
+      const matched = store.db.orders.filter((o) => o.customerPhone.replace(/\D/g, "") === phone).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      res.json({ orders: matched });
+      return;
+    }
+    res.json({ orders: [] });
+  });
+  app.post("/api/orders", (req, res) => {
+    const {
+      customerName,
+      customerPhone,
+      area,
+      address,
+      landmark = "",
+      items = [],
+      couponCode,
+      tipAmount = 0,
+      paymentMethod = "UPI",
+      utrNumber = "",
+      scheduledSlot = "",
+      applyWalletCoins = false,
+      applyWalletCredit = false
+    } = req.body || {};
+    if (!customerName || String(customerName).trim().length < 2) {
+      res.status(400).json({ error: "Customer name is required." });
+      return;
+    }
+    const cleanPhone = String(customerPhone || "").replace(/\D/g, "");
+    if (cleanPhone.length < 10) {
+      res.status(400).json({ error: "Valid 10-digit phone number is required." });
+      return;
+    }
+    if (!area || !address || String(address).trim().length < 6) {
+      res.status(400).json({ error: "Full Indore delivery address and area are required." });
+      return;
+    }
+    if (!Array.isArray(items) || items.length === 0) {
+      res.status(400).json({ error: "Cart is empty." });
+      return;
+    }
+    if ((!store.db.storeSettings.isKitchenOpen || store.db.storeSettings.isPaused) && !scheduledSlot) {
+      res.status(400).json({ error: "Kitchen is paused/closed. Please select a scheduled delivery slot." });
+      return;
+    }
+    const linkedUser = req.authUser || store.db.users.find((u) => u.phone.replace(/\D/g, "") === cleanPhone);
+    if (linkedUser?.isBlocked) {
+      res.status(403).json({ error: "Your account is blocked by Admin." });
+      return;
+    }
+    if (paymentMethod === "COD" && linkedUser?.codBlocked) {
+      res.status(403).json({
+        error: "COD is disabled due to 2 COD cancellations. Complete 2 Prepaid (UPI) orders to re-enable COD."
+      });
+      return;
+    }
+    if (paymentMethod === "UPI" && String(utrNumber).trim().length < 6) {
+      res.status(400).json({ error: "Enter your 12-digit UPI UTR / Reference number or switch to Pay Later (COD)." });
+      return;
+    }
+    const builtItems = [];
+    for (const raw of items) {
+      const menuItem = store.db.menuItems.find((m) => m.id === raw.menuItemId);
+      if (!menuItem || !menuItem.isAvailable) {
+        res.status(400).json({ error: `Item ${raw.name || raw.menuItemId} is currently unavailable.` });
+        return;
+      }
+      const qty = Math.max(1, Math.min(25, Number(raw.qty) || 1));
+      const variantObj = menuItem.variants.find((v) => v.name === raw.variantName);
+      const addonList = Array.isArray(raw.addonNames) ? raw.addonNames : [];
+      const addonPrice = addonList.reduce((acc, aName) => {
+        const found = menuItem.addons.find((a) => a.name === aName);
+        return acc + (found ? found.price : 0);
+      }, 0);
+      const unitPrice = menuItem.price + (variantObj ? variantObj.priceDelta : 0) + addonPrice;
+      builtItems.push({
+        menuItemId: menuItem.id,
+        sku: menuItem.sku,
+        name: menuItem.name,
+        variantName: variantObj?.name,
+        addonNames: addonList,
+        qty,
+        unitPrice,
+        lineTotal: unitPrice * qty,
+        notes: raw.notes ? String(raw.notes).slice(0, 120) : void 0
+      });
+    }
+    const subtotal = builtItems.reduce((acc, i) => acc + i.lineTotal, 0);
+    if (subtotal < store.db.storeSettings.minOrderSubtotal) {
+      res.status(400).json({ error: `Minimum order subtotal is \u20B9${store.db.storeSettings.minOrderSubtotal}.` });
+      return;
+    }
+    let couponDiscount = 0;
+    let walletCoinsUsed = 0;
+    let walletPenaltyApplied = 0;
+    let cashbackEarned = 0;
+    let appliedCode;
+    const wantsWalletCoins = Boolean(applyWalletCoins || applyWalletCredit);
+    if (couponCode && String(couponCode).trim().length > 0 && wantsWalletCoins && req.authUser && req.authUser.walletCoins > 0) {
+      res.status(400).json({ error: "Wallet coins and coupon codes cannot be combined on the same order." });
+      return;
+    }
+    if (couponCode) {
+      const coupon = store.db.coupons.find((c) => c.code.toUpperCase() === String(couponCode).trim().toUpperCase());
+      if (coupon) {
+        const check = computeCouponDiscount(coupon, builtItems, subtotal, linkedUser?.id, cleanPhone);
+        if (!check.valid) {
+          res.status(400).json({ error: check.reason || "Coupon cannot be applied." });
+          return;
+        }
+        couponDiscount = check.discount;
+        cashbackEarned = check.cashbackCoins;
+        appliedCode = coupon.code;
+        if (coupon.oneTimePerUser) {
+          if (linkedUser && !coupon.usedByUserIds.includes(linkedUser.id)) {
+            coupon.usedByUserIds.push(linkedUser.id);
+          }
+          if (!Array.isArray(coupon.usedByPhones)) coupon.usedByPhones = [];
+          if (!coupon.usedByPhones.includes(cleanPhone)) {
+            coupon.usedByPhones.push(cleanPhone);
+          }
+        }
+      }
+    }
+    if (linkedUser && (linkedUser.walletCoins || 0) < 0) {
+      walletPenaltyApplied = Math.abs(linkedUser.walletCoins);
+      creditWallet(linkedUser, walletPenaltyApplied, "Pending Penalty Balance Settled on New Order", io, true);
+    }
+    if (wantsWalletCoins && req.authUser && req.authUser.walletCoins > 0) {
+      const redeemable = Math.min(50, req.authUser.walletCoins, Math.max(0, subtotal - couponDiscount));
+      if (redeemable > 0) {
+        walletCoinsUsed = redeemable;
+        creditWallet(req.authUser, -redeemable, `Redeemed on Order Checkout (Max 50 Cap)`, io);
+      }
+    }
+    const discountAmount = Math.min(subtotal, couponDiscount + walletCoinsUsed);
+    const deliveryFee = subtotal >= store.db.storeSettings.freeDeliveryAbove ? 0 : store.db.storeSettings.deliveryFee;
+    const safeTip = Math.max(0, Math.min(500, Number(tipAmount) || 0));
+    const totalAmount = Math.max(0, subtotal - discountAmount + walletPenaltyApplied + deliveryFee + safeTip);
+    for (const item of builtItems) {
+      const menu = store.db.menuItems.find((m) => m.id === item.menuItemId);
+      if (menu) menu.stockQty = Math.max(0, menu.stockQty - item.qty);
+      const recipe = store.db.recipes.find((r) => r.menuItemId === item.menuItemId);
+      if (recipe) {
+        for (const rItem of recipe.items) {
+          const ing = store.db.ingredients.find((g) => g.id === rItem.ingredientId);
+          if (ing) ing.stockQty = Math.max(0, Number((ing.stockQty - rItem.qtyUsed * item.qty).toFixed(2)));
+        }
+      }
+    }
+    const orderCount = store.db.orders.length + 2040;
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const order = {
+      id: `ord_${crypto.randomUUID().slice(0, 8)}`,
+      orderNumber: `ITN-${orderCount}`,
+      userId: req.authUser?.id || linkedUser?.id,
+      customerName: String(customerName).trim(),
+      customerEmail: req.authUser?.email || linkedUser?.email || `${cleanPhone}@guest.chaipecharcha.in`,
+      customerPhone: cleanPhone,
+      area: String(area),
+      address: String(address).trim(),
+      landmark: landmark ? String(landmark).trim() : void 0,
+      items: builtItems,
+      subtotal,
+      discountAmount,
+      couponDiscount,
+      walletCoinsUsed,
+      walletPenaltyApplied,
+      cashbackEarned,
+      couponCode: appliedCode,
+      deliveryFee,
+      tipAmount: safeTip,
+      totalAmount,
+      paymentMethod: paymentMethod === "COD" ? "COD" : "UPI",
+      utrNumber: paymentMethod === "UPI" ? String(utrNumber).trim() : void 0,
+      paymentStatus: paymentMethod === "COD" ? "COD_Due" : "Pending",
+      status: "New",
+      deliveryStage: "Unassigned",
+      scheduledSlot: scheduledSlot ? String(scheduledSlot) : void 0,
+      etaMins: 25,
+      prepExtraMins: 0,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      statusHistory: [
+        {
+          status: "New",
+          at: nowIso,
+          note: scheduledSlot ? `Scheduled for ${scheduledSlot}` : "Immediate night dispatch"
+        }
+      ]
+    };
+    if (cashbackEarned > 0 && linkedUser) {
+      creditWallet(
+        linkedUser,
+        cashbackEarned,
+        `Cashback Coupon ${appliedCode} on ${order.orderNumber}`,
+        io
+      );
+    }
+    if (order.paymentMethod === "UPI" && linkedUser?.codBlocked) {
+      linkedUser.prepaidOrdersSinceCodBlock = (linkedUser.prepaidOrdersSinceCodBlock || 0) + 1;
+      if (linkedUser.prepaidOrdersSinceCodBlock >= 2) {
+        linkedUser.codBlocked = false;
+        linkedUser.codCancelCount = 0;
+        linkedUser.prepaidOrdersSinceCodBlock = 0;
+        createNotification(
+          linkedUser.id,
+          "COD Re-Enabled!",
+          "You completed 2 Prepaid UPI orders. Cash on Delivery (COD) is now active again on your account.",
+          "/"
+        );
+      }
+      io.emit("user:updated", { user: sanitizeUser(linkedUser) });
+    }
+    store.db.orders.unshift(order);
+    recordActivity(
+      io,
+      linkedUser || { fullName: order.customerName, email: order.customerEmail },
+      "store",
+      "ORDER_PLACED",
+      `Placed ${order.orderNumber} (\u20B9${order.totalAmount} \xB7 ${order.paymentMethod})`
+    );
+    store.save();
+    io.emit("order:created", { order });
+    emitOrdersUpdated();
+    res.status(201).json({ order, user: linkedUser ? sanitizeUser(linkedUser) : void 0 });
+  });
+  app.post("/api/orders/:id/cancel", (req, res) => {
+    const order = store.db.orders.find((o) => o.id === req.params.id);
+    if (!order) return void res.status(404).json({ error: "Order not found." });
+    const phoneMatch = String(req.body?.customerPhone || "").replace(/\D/g, "") === order.customerPhone;
+    const isOwner = req.authUser && (req.authUser.id === order.userId || isAdminRole(req.authUser.role));
+    if (!isOwner && !phoneMatch) {
+      return void res.status(403).json({ error: "Only the placing customer can cancel this order." });
+    }
+    if (!["New", "Accepted"].includes(order.status)) {
+      return void res.status(400).json({ error: "Order is already being prepared and cannot be self-cancelled." });
+    }
+    const reason = String(req.body?.reason || "Cancelled by customer").trim();
+    order.status = "Cancelled";
+    order.cancelReason = reason;
+    order.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    if (order.paymentMethod === "UPI" && order.paymentStatus === "Verified") {
+      order.refundStatus = "Requested";
+      order.refundAmount = order.totalAmount;
+    }
+    let penaltyApplied = 0;
+    let codBlockedNow = false;
+    let updatedTargetUser;
+    if (order.paymentMethod === "COD") {
+      const targetUser = (order.userId ? store.db.users.find((u) => u.id === order.userId) : void 0) || store.db.users.find((u) => u.phone.replace(/\D/g, "") === order.customerPhone.replace(/\D/g, ""));
+      if (targetUser) {
+        penaltyApplied = Math.max(1, Math.round(order.totalAmount * 0.1));
+        targetUser.codCancelCount = (targetUser.codCancelCount || 0) + 1;
+        targetUser.penaltyPoints = (targetUser.penaltyPoints || 0) + 1;
+        creditWallet(
+          targetUser,
+          -penaltyApplied,
+          `10% COD Cancellation Penalty (${order.orderNumber})`,
+          io,
+          true
+        );
+        if (targetUser.codCancelCount >= 2) {
+          targetUser.codBlocked = true;
+          codBlockedNow = true;
+        }
+        updatedTargetUser = sanitizeUser(targetUser);
+        io.emit("user:updated", { user: updatedTargetUser });
+      }
+    }
+    order.statusHistory.push({
+      status: "Cancelled",
+      at: order.updatedAt,
+      note: penaltyApplied > 0 ? `${reason} (10% COD Penalty: -\u20B9${penaltyApplied})` : reason
+    });
+    recordActivity(
+      io,
+      req.authUser || { fullName: order.customerName, email: order.customerEmail },
+      "store",
+      "ORDER_CANCELLED",
+      `Cancelled ${order.orderNumber} (${order.paymentMethod})${penaltyApplied ? ` \xB7 Penalty -${penaltyApplied} Coins` : ""}`
+    );
+    store.save();
+    io.emit("order:updated", { order });
+    emitOrdersUpdated();
+    res.json({ order, penaltyApplied, codBlockedNow, user: updatedTargetUser });
+  });
+  app.post("/api/stories", requireAuth, (req, res) => {
+    const {
+      title,
+      caption = "",
+      overlayText = "",
+      imageUrl,
+      visualTheme = "kulhad",
+      musicTrackId,
+      musicTitle = "Tapri Night Lo-Fi",
+      musicArtist = "ITN Sessions",
+      audioDataUrl,
+      audioClipStartSec = 0,
+      audioClipEndSec = 30,
+      zoomLevel = 1,
+      panX = 0,
+      panY = 0
+    } = req.body || {};
+    if (!title && !imageUrl && !overlayText) {
+      res.status(400).json({ error: "Provide a photo, text overlay, or story title." });
+      return;
+    }
+    const track = musicTrackId ? store.db.musicLibrary.find((t) => t.id === musicTrackId) : void 0;
+    const story = {
+      id: `st_${crypto.randomUUID().slice(0, 8)}`,
+      title: String(title || overlayText || "Tapri Moment").trim(),
+      caption: String(caption).trim(),
+      overlayText: overlayText ? String(overlayText).trim() : void 0,
+      mediaType: imageUrl ? "photo" : "illustration",
+      imageUrl: imageUrl ? String(imageUrl) : void 0,
+      visualTheme,
+      musicTrackId: track?.id || musicTrackId,
+      musicTitle: track?.title || String(musicTitle),
+      musicArtist: track?.artist || String(musicArtist),
+      audioDataUrl: track?.audioDataUrl || audioDataUrl,
+      audioClipStartSec: Number(audioClipStartSec) || 0,
+      audioClipEndSec: Number(audioClipEndSec) || 30,
+      zoomLevel: Number(zoomLevel) || 1,
+      panX: Number(panX) || 0,
+      panY: Number(panY) || 0,
+      authorName: req.authUser.fullName,
+      authorHandle: req.authUser.email,
+      likes: [],
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    store.db.stories.unshift(story);
+    recordActivity(io, req.authUser, "charcha", "STORY_PUBLISHED", `Published story "${story.title}"`);
+    store.save();
+    io.emit("stories:updated", { stories: store.db.stories });
+    res.status(201).json({ story });
+  });
+  app.post("/api/stories/:id/seen", (req, res) => {
+    const story = store.db.stories.find((s) => s.id === req.params.id);
+    if (!story) return void res.status(404).json({ error: "Story not found." });
+    if (req.authUser) {
+      if (!Array.isArray(req.authUser.seenStoryIds)) req.authUser.seenStoryIds = [];
+      if (!req.authUser.seenStoryIds.includes(story.id)) {
+        req.authUser.seenStoryIds.push(story.id);
+        store.save();
+        io.emit("user:updated", { user: sanitizeUser(req.authUser) });
+      }
+      res.json({ ok: true, user: sanitizeUser(req.authUser) });
+      return;
+    }
+    res.json({ ok: true });
+  });
+  app.post("/api/stories/:id/like", requireAuth, (req, res) => {
+    const story = store.db.stories.find((s) => s.id === req.params.id);
+    if (!story) return void res.status(404).json({ error: "Story not found." });
+    const me = req.authUser;
+    const idx = story.likes.findIndex((l) => l.userId === me.id);
+    if (idx === -1) {
+      story.likes.push({ userId: me.id, userName: me.fullName, userEmail: me.email, at: (/* @__PURE__ */ new Date()).toISOString() });
+    } else {
+      story.likes.splice(idx, 1);
+    }
+    store.save();
+    io.emit("stories:updated", { stories: store.db.stories });
+    res.json({ story });
+  });
+  app.delete("/api/stories/:id", requireAuth, requireAdmin, (req, res) => {
+    store.db.stories = store.db.stories.filter((s) => s.id !== req.params.id);
+    store.save();
+    io.emit("stories:updated", { stories: store.db.stories });
+    res.json({ ok: true });
+  });
+  app.get("/api/support/tickets", (req, res) => {
+    if (req.authUser && isAdminRole(req.authUser.role)) {
+      res.json({ tickets: store.db.supportTickets });
+      return;
+    }
+    if (req.authUser) {
+      const mine = store.db.supportTickets.filter(
+        (t) => t.userId === req.authUser.id || t.customerPhone === req.authUser.phone
+      );
+      res.json({ tickets: mine });
+      return;
+    }
+    const phone = String(req.query.phone || "").replace(/\D/g, "");
+    if (phone.length >= 10) {
+      res.json({ tickets: store.db.supportTickets.filter((t) => t.customerPhone === phone) });
+      return;
+    }
+    res.json({ tickets: [] });
+  });
+  app.post("/api/support/tickets", (req, res) => {
+    const { customerName, customerPhone, subject, message, orderId } = req.body || {};
+    const cleanPhone = String(customerPhone || req.authUser?.phone || "").replace(/\D/g, "");
+    if (!subject || !message || cleanPhone.length < 10) {
+      res.status(400).json({ error: "Phone, subject, and message are required." });
+      return;
+    }
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const defaultAgent = store.db.users.find((u) => u.role === "support_agent");
+    const ticket = {
+      id: `tkt_${crypto.randomUUID().slice(0, 8)}`,
+      ticketNumber: `SUP-${880 + store.db.supportTickets.length + 1}`,
+      userId: req.authUser?.id,
+      customerName: String(customerName || req.authUser?.fullName || "Guest Customer").trim(),
+      customerPhone: cleanPhone,
+      customerEmail: req.authUser?.email || `${cleanPhone}@guest.chaipecharcha.in`,
+      subject: String(subject).trim(),
+      orderId: orderId ? String(orderId) : void 0,
+      assignedAgentId: defaultAgent?.id,
+      assignedAgentName: defaultAgent?.fullName,
+      status: "Open",
+      messages: [
+        {
+          id: `msg_${crypto.randomUUID().slice(0, 6)}`,
+          sender: "customer",
+          senderName: String(customerName || req.authUser?.fullName || "Customer"),
+          text: String(message).trim(),
+          at: nowIso
+        }
+      ],
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    store.db.supportTickets.unshift(ticket);
+    store.save();
+    io.emit("support:ticket_created", { ticket });
+    res.status(201).json({ ticket });
+  });
+  app.post("/api/support/tickets/:id/messages", (req, res) => {
+    const ticket = store.db.supportTickets.find((t) => t.id === req.params.id);
+    if (!ticket) return void res.status(404).json({ error: "Ticket not found." });
+    if (ticket.status === "Resolved") {
+      res.status(400).json({ error: "This ticket is closed. No further messages can be sent." });
+      return;
+    }
+    const text = String(req.body?.text || "").trim();
+    const couponCode = req.body?.couponCode ? String(req.body.couponCode).trim().toUpperCase() : void 0;
+    if (!text && !couponCode) {
+      res.status(400).json({ error: "Message text is required." });
+      return;
+    }
+    const isStaff = Boolean(req.authUser && isAdminRole(req.authUser.role) && req.body?.asAdmin !== false);
+    const senderType = isStaff ? req.authUser.role === "support_agent" ? "agent" : "admin" : "customer";
+    const msg = {
+      id: `msg_${crypto.randomUUID().slice(0, 6)}`,
+      sender: senderType,
+      senderName: req.authUser?.fullName || ticket.customerName,
+      text: text || `Shared courtesy coupon ${couponCode} for your order.`,
+      couponCode: isStaff ? couponCode : void 0,
+      at: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    if (isStaff && couponCode) {
+      ticket.issuedCouponCode = couponCode;
+    }
+    ticket.messages.push(msg);
+    ticket.updatedAt = msg.at;
+    store.save();
+    io.emit("support:message", { ticketId: ticket.id, ticket });
+    res.json({ ticket });
+  });
+  app.post("/api/support/tickets/:id/assign", requireAuth, requireAdmin, (req, res) => {
+    const ticket = store.db.supportTickets.find((t) => t.id === req.params.id);
+    const agent = store.db.users.find((u) => u.id === req.body?.agentId && isAdminRole(u.role));
+    if (!ticket || !agent) {
+      res.status(404).json({ error: "Ticket or support agent not found." });
+      return;
+    }
+    ticket.assignedAgentId = agent.id;
+    ticket.assignedAgentName = agent.fullName;
+    ticket.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    ticket.messages.push({
+      id: `msg_${crypto.randomUUID().slice(0, 6)}`,
+      sender: "admin",
+      senderName: req.authUser.fullName,
+      text: `Ticket transferred to support agent ${agent.fullName} (${agent.email}).`,
+      at: ticket.updatedAt
+    });
+    recordAudit(req.authUser, "TICKET_TRANSFERRED", ticket.ticketNumber, `Transferred to ${agent.email}`);
+    store.save();
+    io.emit("support:message", { ticketId: ticket.id, ticket });
+    res.json({ ticket });
+  });
+  app.post("/api/support/tickets/:id/resolve", requireAuth, requireAdmin, (req, res) => {
+    const ticket = store.db.supportTickets.find((t) => t.id === req.params.id);
+    if (!ticket) return void res.status(404).json({ error: "Ticket not found." });
+    ticket.status = "Resolved";
+    ticket.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    ticket.messages.push({
+      id: `msg_${crypto.randomUUID().slice(0, 6)}`,
+      sender: req.authUser.role === "support_agent" ? "agent" : "admin",
+      senderName: req.authUser.fullName,
+      text: "Ticket marked Resolved & Closed. Chat is now locked.",
+      at: ticket.updatedAt
+    });
+    recordAudit(req.authUser, "SUPPORT_RESOLVED", ticket.ticketNumber, `Closed ticket for ${ticket.customerName}`);
+    store.save();
+    io.emit("support:message", { ticketId: ticket.id, ticket });
+    res.json({ ticket });
+  });
+  app.post("/api/delivery/login", (req, res) => {
+    const cleanPhone = String(req.body?.phone || "").replace(/\D/g, "");
+    if (cleanPhone.length < 10) {
+      res.status(400).json({ error: "Enter a valid 10-digit registered mobile number." });
+      return;
+    }
+    let partner = store.db.deliveryPartners.find((p) => p.phone === cleanPhone);
+    if (!partner && req.body?.name) {
+      const upiId = String(req.body?.upiId || "").trim();
+      if (!upiId || !upiId.includes("@")) {
+        res.status(400).json({ error: "Valid Partner UPI ID (e.g. name@okicici) is required for payouts & COD settlement." });
+        return;
+      }
+      partner = {
+        id: `dp_${crypto.randomUUID().slice(0, 6)}`,
+        name: String(req.body.name).trim(),
+        phone: cleanPhone,
+        upiId,
+        vehicleNumber: String(req.body.vehicleNumber || "MP09-NEW").toUpperCase(),
+        zone: String(req.body.zone || "Vijay Nagar"),
+        isOnline: false,
+        activeOrderIds: [],
+        totalDeliveries: 0,
+        totalEarnings: 0,
+        codCashHeld: 0,
+        codUpiCollected: 0,
+        rating: 5,
+        joinedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      store.db.deliveryPartners.push(partner);
+      store.save();
+      io.emit("delivery:partners_updated", { partners: store.db.deliveryPartners });
+    }
+    if (!partner) {
+      res.status(404).json({ error: "Partner phone not found. Fill in Name, UPI ID & Vehicle to register." });
+      return;
+    }
+    res.json({ partner, upiVpa: store.db.storeSettings.upiVpa, upiPayeeName: store.db.storeSettings.upiPayeeName });
+  });
+  app.patch("/api/delivery/partners/:id/upi", (req, res) => {
+    const partner = store.db.deliveryPartners.find((p) => p.id === req.params.id);
+    const upiId = String(req.body?.upiId || "").trim();
+    if (!partner || !upiId.includes("@")) {
+      res.status(400).json({ error: "Valid UPI ID required." });
+      return;
+    }
+    partner.upiId = upiId;
+    store.save();
+    io.emit("delivery:partners_updated", { partners: store.db.deliveryPartners });
+    res.json({ partner });
+  });
+  app.get("/api/delivery/partners/:id/orders", (req, res) => {
+    const partner = store.db.deliveryPartners.find((p) => p.id === req.params.id);
+    if (!partner) return void res.status(404).json({ error: "Delivery partner not found." });
+    const orders = store.db.orders.filter((o) => o.deliveryPartnerId === partner.id).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    res.json({
+      partner,
+      orders,
+      notices: store.db.deliveryNotices,
+      upiVpa: store.db.storeSettings.upiVpa,
+      upiPayeeName: store.db.storeSettings.upiPayeeName
+    });
+  });
+  app.patch("/api/delivery/partners/:id/status", (req, res) => {
+    const partner = store.db.deliveryPartners.find((p) => p.id === req.params.id);
+    if (!partner) return void res.status(404).json({ error: "Delivery partner not found." });
+    const desired = Boolean(req.body?.isOnline);
+    if (!desired && partner.activeOrderIds.length > 0) {
+      res.status(400).json({ error: "Cannot go offline while you have active assigned orders." });
+      return;
+    }
+    partner.isOnline = desired;
+    store.save();
+    io.emit("delivery:partners_updated", { partners: store.db.deliveryPartners });
+    res.json({ partner });
+  });
+  app.post("/api/delivery/orders/:orderId/stage", (req, res) => {
+    const { partnerId, stage, codCollectionMode } = req.body || {};
+    const partner = store.db.deliveryPartners.find((p) => p.id === partnerId);
+    const order = store.db.orders.find((o) => o.id === req.params.orderId);
+    if (!partner || !order) return void res.status(404).json({ error: "Order or partner not found." });
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const typedStage = stage;
+    if (typedStage === "Rejected") {
+      partner.activeOrderIds = partner.activeOrderIds.filter((id) => id !== order.id);
+      const nextPartner = store.db.deliveryPartners.find((p) => p.id !== partner.id && p.isOnline);
+      if (nextPartner) {
+        order.deliveryPartnerId = nextPartner.id;
+        order.deliveryPartnerName = nextPartner.name;
+        order.deliveryStage = "Assigned";
+        nextPartner.activeOrderIds.push(order.id);
+        order.statusHistory.push({
+          status: `Reassigned (${nextPartner.name})`,
+          at: nowIso,
+          note: `Rejected by ${partner.name}, auto-reassigned`
+        });
+      } else {
+        order.deliveryPartnerId = void 0;
+        order.deliveryPartnerName = void 0;
+        order.deliveryStage = "Unassigned";
+        order.statusHistory.push({ status: "Unassigned", at: nowIso, note: `Rejected by ${partner.name}` });
+      }
+    } else {
+      if (typedStage === "Accepted" && !order.kitchenDispatched && order.status !== "Ready" && order.status !== "Out for Delivery") {
+        res.status(400).json({
+          error: "Kitchen has not dispatched this order yet. Wait for the kitchen Dispatch Order button to be pressed."
+        });
+        return;
+      }
+      order.deliveryStage = typedStage;
+      if (typedStage === "PickedUp") order.status = "Out for Delivery";
+      if (typedStage === "Delivered") {
+        order.status = "Delivered";
+        order.etaMins = 0;
+        partner.activeOrderIds = partner.activeOrderIds.filter((id) => id !== order.id);
+        partner.totalDeliveries += 1;
+        partner.totalEarnings += 45 + (order.tipAmount || 0);
+        if (order.paymentMethod === "COD") {
+          if (codCollectionMode === "UPI") {
+            order.paymentStatus = "COD_Collected_UPI";
+            partner.codUpiCollected += order.totalAmount;
+          } else {
+            order.paymentStatus = "COD_Collected_Cash";
+            partner.codCashHeld += order.totalAmount;
+          }
+        }
+      }
+      order.statusHistory.push({ status: `Rider: ${typedStage}`, at: nowIso });
+    }
+    order.updatedAt = nowIso;
+    store.save();
+    io.emit("delivery:stage_updated", { order });
+    io.emit("delivery:partners_updated", { partners: store.db.deliveryPartners });
+    emitOrdersUpdated();
+    res.json({ order, partner });
+  });
+  app.get("/api/admin/overview", requireAuth, requireAdmin, (_req, res) => {
+    res.json({
+      storeSettings: store.db.storeSettings,
+      festivalTheme: store.db.festivalTheme,
+      festivalPresets: Object.values(FESTIVAL_PRESETS),
+      heroSlides: store.db.heroSlides.sort((a, b) => a.sortOrder - b.sortOrder),
+      musicLibrary: store.db.musicLibrary,
+      integrations: store.db.integrations,
+      orders: store.db.orders,
+      menuItems: store.db.menuItems,
+      ingredients: store.db.ingredients,
+      recipes: store.db.recipes,
+      suppliers: store.db.suppliers,
+      deliveryPartners: store.db.deliveryPartners,
+      deliveryNotices: store.db.deliveryNotices,
+      coupons: store.db.coupons,
+      expenses: store.db.expenses,
+      auditLogs: store.db.auditLogs,
+      supportTickets: store.db.supportTickets,
+      stories: store.db.stories,
+      banners: store.db.banners,
+      users: store.db.users.map(sanitizeUser),
+      posts: store.db.communityPosts,
+      ideas: store.db.ideas,
+      projects: store.db.projects,
+      challenges: store.db.challenges,
+      activities: store.db.activities || []
+    });
+  });
+  app.post("/api/admin/agents", requireAuth, requireAdmin, (req, res) => {
+    const { fullName, username, phone, password } = req.body || {};
+    const cleanUsername = String(username || "").trim().toLowerCase().replace(/@chaipecharcha\.in$/, "").replace(/[^a-z0-9._-]/g, "");
+    if (!fullName || cleanUsername.length < 3 || !password || String(password).length < 6) {
+      res.status(400).json({ error: "Name, 3+ char username, and 6+ char password required." });
+      return;
+    }
+    const email = `${cleanUsername}@chaipecharcha.in`;
+    if (store.db.users.some((u) => u.email === email)) {
+      res.status(409).json({ error: `${email} already exists.` });
+      return;
+    }
+    const { passwordHash, salt } = hashPassword(String(password));
+    const agent = {
+      id: `usr_agt_${crypto.randomUUID().slice(0, 6)}`,
+      fullName: String(fullName).trim(),
+      username: cleanUsername,
+      email,
+      phone: String(phone || "9826000099").replace(/\D/g, ""),
+      role: "support_agent",
+      country: "India",
+      preferredLanguage: "Hindi / English",
+      location: "Indore Support Desk",
+      bio: "Dedicated Chai Pe Charcha Support Agent",
+      education: "",
+      professionalBackground: "Customer Support",
+      skills: ["Live Chat", "Order Support"],
+      interests: [],
+      experience: "",
+      portfolioLinks: [],
+      socialLinks: {},
+      languages: ["Hindi", "English"],
+      followingIds: [],
+      connectedIds: [],
+      blockedIds: [],
+      referralCode: `AGT${Math.floor(100 + Math.random() * 899)}`,
+      freeChaiCredits: 0,
+      walletDiscount: 0,
+      walletCoins: 0,
+      walletUpiId: `${cleanUsername}.wallet@chaipecharcha.in`,
+      walletHistory: [],
+      phoneVerified: true,
+      penaltyPoints: 0,
+      codCancelCount: 0,
+      codBlocked: false,
+      prepaidOrdersSinceCodBlock: 0,
+      isBlocked: false,
+      isRestricted: false,
+      seenStoryIds: [],
+      createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+      passwordHash,
+      salt
+    };
+    store.db.users.push(agent);
+    recordAudit(req.authUser, "SUPPORT_AGENT_HIRED", agent.email, `Hired ${agent.fullName}`);
+    recordActivity(io, req.authUser, "admin", "SUPPORT_AGENT_HIRED", `Hired support agent ${agent.email}`);
+    store.save();
+    res.status(201).json({ agent: sanitizeUser(agent) });
+  });
+  app.post("/api/admin/users/:id/wallet", requireAuth, requireAdmin, (req, res) => {
+    const target = store.db.users.find((u) => u.id === req.params.id);
+    if (!target) return void res.status(404).json({ error: "User not found." });
+    const coins = Number(req.body?.deltaCoins ?? req.body?.coins ?? 0);
+    const reason = String(req.body?.reason || (coins >= 0 ? "Admin Wallet Credit" : "Admin Wallet Debit")).trim();
+    if (!coins || Number.isNaN(coins)) return void res.status(400).json({ error: "Non-zero coin amount required." });
+    creditWallet(target, coins, reason, io, true);
+    recordAudit(req.authUser, "WALLET_ADJUSTED", target.email, `${coins > 0 ? "+" : ""}${coins} coins (${reason})`);
+    recordActivity(io, req.authUser, "wallet", "ADMIN_WALLET_ADJUST", `${coins > 0 ? "+" : ""}${coins} coins for ${target.email}: ${reason}`);
+    store.save();
+    res.json({ user: sanitizeUser(target) });
+  });
+  app.patch("/api/admin/users/:id/moderation", requireAuth, requireAdmin, (req, res) => {
+    const target = store.db.users.find((u) => u.id === req.params.id);
+    if (!target) return void res.status(404).json({ error: "User not found." });
+    if (target.id === req.authUser.id && req.body?.isBlocked) {
+      return void res.status(400).json({ error: "You cannot block your own active admin account." });
+    }
+    if (typeof req.body?.isBlocked === "boolean") target.isBlocked = req.body.isBlocked;
+    if (typeof req.body?.isRestricted === "boolean") target.isRestricted = req.body.isRestricted;
+    if (typeof req.body?.codBlocked === "boolean") {
+      target.codBlocked = req.body.codBlocked;
+      if (!target.codBlocked) {
+        target.codCancelCount = 0;
+        target.prepaidOrdersSinceCodBlock = 0;
+      }
+    }
+    recordAudit(
+      req.authUser,
+      "USER_MODERATION_UPDATED",
+      target.email,
+      `Blocked=${target.isBlocked}, Restricted=${target.isRestricted}, CodBlocked=${target.codBlocked}`
+    );
+    recordActivity(
+      io,
+      req.authUser,
+      "admin",
+      "USER_MODERATION",
+      `Updated ${target.email}: blocked=${target.isBlocked}, restricted=${target.isRestricted}, codBlocked=${target.codBlocked}`
+    );
+    store.save();
+    io.emit("user:updated", { user: sanitizeUser(target) });
+    res.json({ user: sanitizeUser(target) });
+  });
+  app.post("/api/admin/slides", requireAuth, requireAdmin, (req, res) => {
+    const { title, subtitle, badgeText = "Featured", ctaLabel = "Explore", ctaRoute = "#menu-catalog", imageUrl, visualTheme = "kulhad-chai" } = req.body || {};
+    if (!title || !subtitle) return void res.status(400).json({ error: "Slide title and subtitle required." });
+    const slide = {
+      id: `sld_${crypto.randomUUID().slice(0, 6)}`,
+      title: String(title).trim(),
+      subtitle: String(subtitle).trim(),
+      badgeText: String(badgeText).trim(),
+      ctaLabel: String(ctaLabel).trim(),
+      ctaRoute: String(ctaRoute).trim(),
+      imageUrl: imageUrl ? String(imageUrl) : void 0,
+      visualTheme,
+      sortOrder: store.db.heroSlides.length + 1,
+      active: true
+    };
+    store.db.heroSlides.push(slide);
+    recordAudit(req.authUser, "SLIDE_CREATED", slide.title, "Added hero slide");
+    store.save();
+    io.emit("slides:updated", { heroSlides: store.db.heroSlides.filter((s) => s.active) });
+    res.status(201).json({ slide });
+  });
+  app.patch("/api/admin/slides/:id", requireAuth, requireAdmin, (req, res) => {
+    const slide = store.db.heroSlides.find((s) => s.id === req.params.id);
+    if (!slide) return void res.status(404).json({ error: "Slide not found." });
+    if (typeof req.body?.title === "string") slide.title = req.body.title.trim();
+    if (typeof req.body?.subtitle === "string") slide.subtitle = req.body.subtitle.trim();
+    if (typeof req.body?.active === "boolean") slide.active = req.body.active;
+    if (typeof req.body?.imageUrl === "string") slide.imageUrl = req.body.imageUrl;
+    store.save();
+    io.emit("slides:updated", { heroSlides: store.db.heroSlides.filter((s) => s.active) });
+    res.json({ slide });
+  });
+  app.delete("/api/admin/slides/:id", requireAuth, requireAdmin, (req, res) => {
+    store.db.heroSlides = store.db.heroSlides.filter((s) => s.id !== req.params.id);
+    store.save();
+    io.emit("slides:updated", { heroSlides: store.db.heroSlides.filter((s) => s.active) });
+    res.json({ ok: true });
+  });
+  app.post("/api/admin/music", requireAuth, requireAdmin, (req, res) => {
+    const { title, artist = "Uploaded Audio", category = "Admin Upload", audioDataUrl, durationSec = 45 } = req.body || {};
+    if (!title || !audioDataUrl) {
+      res.status(400).json({ error: "Track title and audio file are required." });
+      return;
+    }
+    const track = {
+      id: `trk_${crypto.randomUUID().slice(0, 6)}`,
+      title: String(title).trim(),
+      artist: String(artist).trim(),
+      category,
+      audioDataUrl: String(audioDataUrl),
+      durationSec: Number(durationSec) || 45,
+      uploadedBy: req.authUser.email,
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    store.db.musicLibrary.unshift(track);
+    recordAudit(req.authUser, "MUSIC_UPLOADED", track.title, `${track.category}`);
+    store.save();
+    io.emit("music:updated", { musicLibrary: store.db.musicLibrary });
+    res.status(201).json({ track });
+  });
+  app.delete("/api/admin/music/:id", requireAuth, requireAdmin, (req, res) => {
+    store.db.musicLibrary = store.db.musicLibrary.filter((t) => t.id !== req.params.id);
+    store.save();
+    io.emit("music:updated", { musicLibrary: store.db.musicLibrary });
+    res.json({ ok: true });
+  });
+  app.patch("/api/admin/store-settings", requireAuth, requireAdmin, (req, res) => {
+    const s = store.db.storeSettings;
+    if (typeof req.body?.isKitchenOpen === "boolean") s.isKitchenOpen = req.body.isKitchenOpen;
+    if (typeof req.body?.isPaused === "boolean") s.isPaused = req.body.isPaused;
+    if (typeof req.body?.pauseReason === "string") s.pauseReason = req.body.pauseReason;
+    if (typeof req.body?.openTime === "string") s.openTime = req.body.openTime;
+    if (typeof req.body?.closeTime === "string") s.closeTime = req.body.closeTime;
+    if (typeof req.body?.minOrderSubtotal === "number") s.minOrderSubtotal = Math.max(0, req.body.minOrderSubtotal);
+    if (typeof req.body?.deliveryFee === "number") s.deliveryFee = Math.max(0, req.body.deliveryFee);
+    if (typeof req.body?.freeDeliveryAbove === "number") s.freeDeliveryAbove = Math.max(0, req.body.freeDeliveryAbove);
+    if (typeof req.body?.upiVpa === "string") s.upiVpa = req.body.upiVpa.trim();
+    if (typeof req.body?.upiPayeeName === "string") s.upiPayeeName = req.body.upiPayeeName.trim();
+    recordAudit(req.authUser, "STORE_SETTINGS_UPDATED", "Kitchen Hub", `Open=${s.isKitchenOpen}, Paused=${s.isPaused}`);
+    store.save();
+    io.emit("store:updated", { storeSettings: s });
+    res.json({ storeSettings: s });
+  });
+  const handleThemeUpdate = (req, res) => {
+    const presetKey = req.body?.presetKey;
+    if (presetKey && FESTIVAL_PRESETS[presetKey]) {
+      store.db.festivalTheme = { ...FESTIVAL_PRESETS[presetKey] };
+    }
+    if (typeof req.body?.taglineBanner === "string") store.db.festivalTheme.taglineBanner = req.body.taglineBanner.trim();
+    if (typeof req.body?.greetingText === "string") store.db.festivalTheme.greetingText = req.body.greetingText.trim();
+    if (req.body?.surfaceMode === "warm-paper" || req.body?.surfaceMode === "night-tapri") {
+      store.db.festivalTheme.surfaceMode = req.body.surfaceMode;
+    }
+    recordAudit(req.authUser, "FESTIVAL_THEME_UPDATED", store.db.festivalTheme.name, store.db.festivalTheme.taglineBanner);
+    recordActivity(io, req.authUser, "admin", "THEME_UPDATED", `Activated 3D Festival Theme: ${store.db.festivalTheme.name}`);
+    store.save();
+    io.emit("theme:updated", { festivalTheme: store.db.festivalTheme });
+    res.json({ festivalTheme: store.db.festivalTheme });
+  };
+  app.patch("/api/admin/theme", requireAuth, requireAdmin, handleThemeUpdate);
+  app.post("/api/admin/theme", requireAuth, requireAdmin, handleThemeUpdate);
+  app.patch("/api/admin/integrations", requireAuth, requireAdmin, (req, res) => {
+    Object.assign(store.db.integrations, req.body || {});
+    recordAudit(req.authUser, "INTEGRATIONS_UPDATED", "Platform Settings", "Updated operational thresholds");
+    store.save();
+    res.json({ integrations: store.db.integrations });
+  });
+  app.post("/api/admin/orders/:id/verify-payment", requireAuth, requireAdmin, (req, res) => {
+    const order = store.db.orders.find((o) => o.id === req.params.id);
+    if (!order) return void res.status(404).json({ error: "Order not found." });
+    const status = req.body?.status === "Rejected" ? "Rejected" : "Verified";
+    order.paymentStatus = status;
+    order.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    order.statusHistory.push({ status: `Payment ${status}`, at: order.updatedAt, note: `Checked by ${req.authUser.fullName}` });
+    recordAudit(req.authUser, "UPI_PAYMENT_CHECK", order.orderNumber, `Marked UTR ${order.utrNumber || ""} as ${status}`);
+    store.save();
+    io.emit("order:updated", { order });
+    emitOrdersUpdated();
+    res.json({ order });
+  });
+  app.post("/api/admin/orders/:id/status", requireAuth, requireAdmin, (req, res) => {
+    const order = store.db.orders.find((o) => o.id === req.params.id);
+    if (!order) return void res.status(404).json({ error: "Order not found." });
+    const nextStatus = req.body?.status;
+    if (nextStatus === "Accepted" && order.paymentMethod === "UPI" && order.paymentStatus === "Pending") {
+      res.status(400).json({ error: "Verify UPI UTR payment before accepting this order." });
+      return;
+    }
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    if (nextStatus) {
+      order.status = nextStatus;
+      order.statusHistory.push({ status: nextStatus, at: nowIso, note: req.body?.note });
+      if (nextStatus === "Ready" || nextStatus === "Out for Delivery") {
+        order.kitchenDispatched = true;
+        if (!order.kitchenDispatchedAt) order.kitchenDispatchedAt = nowIso;
+      }
+    }
+    if (req.body?.kitchenDispatched === true) {
+      order.kitchenDispatched = true;
+      if (!order.kitchenDispatchedAt) order.kitchenDispatchedAt = nowIso;
+    }
+    if (typeof req.body?.prepExtraMins === "number") {
+      order.prepExtraMins = Math.max(-10, Math.min(60, order.prepExtraMins + req.body.prepExtraMins));
+      order.etaMins = Math.max(5, order.etaMins + req.body.prepExtraMins);
+    }
+    if (req.body?.refundStatus) {
+      order.refundStatus = req.body.refundStatus;
+      order.refundAmount = Number(req.body.refundAmount || order.totalAmount);
+    }
+    order.updatedAt = nowIso;
+    recordAudit(req.authUser, "ORDER_STATUS_CHANGED", order.orderNumber, `Status=${order.status}`);
+    store.save();
+    io.emit("order:updated", { order });
+    io.emit("delivery:stage_updated", { order });
+    emitOrdersUpdated();
+    res.json({ order });
+  });
+  app.post("/api/admin/orders/:id/dispatch", requireAuth, requireAdmin, (req, res) => {
+    const order = store.db.orders.find((o) => o.id === req.params.id);
+    if (!order) return void res.status(404).json({ error: "Order not found." });
+    if (order.status === "Cancelled" || order.status === "Delivered") {
+      res.status(400).json({ error: `Cannot dispatch a ${order.status} order.` });
+      return;
+    }
+    if (order.paymentMethod === "UPI" && order.paymentStatus === "Pending") {
+      res.status(400).json({ error: "Verify UPI UTR payment before dispatching this order." });
+      return;
+    }
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    order.kitchenDispatched = true;
+    order.kitchenDispatchedAt = nowIso;
+    if (order.status === "New" || order.status === "Accepted" || order.status === "Preparing") {
+      order.status = "Ready";
+    }
+    order.updatedAt = nowIso;
+    order.statusHistory.push({
+      status: "Dispatched from Kitchen",
+      at: nowIso,
+      note: `Dispatched by ${req.authUser.fullName} \u2014 Rider acceptance unlocked`
+    });
+    recordAudit(req.authUser, "ORDER_DISPATCHED", order.orderNumber, "Kitchen dispatched order for rider pickup");
+    store.save();
+    io.emit("order:updated", { order });
+    io.emit("delivery:stage_updated", { order });
+    emitOrdersUpdated();
+    res.json({ order });
+  });
+  const handleAssignRider = (req, res) => {
+    const order = store.db.orders.find((o) => o.id === req.params.id);
+    const partner = store.db.deliveryPartners.find((p) => p.id === req.body?.partnerId);
+    if (!order || !partner) return void res.status(404).json({ error: "Order or partner not found." });
+    if (!partner.isOnline) {
+      res.status(400).json({
+        error: `${partner.name} is currently Offline. Only online delivery partners can receive orders.`
+      });
+      return;
+    }
+    if (order.deliveryPartnerId && order.deliveryPartnerId !== partner.id) {
+      const prev = store.db.deliveryPartners.find((p) => p.id === order.deliveryPartnerId);
+      if (prev) prev.activeOrderIds = prev.activeOrderIds.filter((id) => id !== order.id);
+    }
+    order.deliveryPartnerId = partner.id;
+    order.deliveryPartnerName = partner.name;
+    order.deliveryStage = "Assigned";
+    order.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    if (!partner.activeOrderIds.includes(order.id)) partner.activeOrderIds.push(order.id);
+    order.statusHistory.push({ status: `Assigned to ${partner.name}`, at: order.updatedAt });
+    recordAudit(req.authUser, "RIDER_ASSIGNED", order.orderNumber, `Assigned ${partner.name}`);
+    store.save();
+    io.emit("delivery:partners_updated", { partners: store.db.deliveryPartners });
+    io.emit("order:updated", { order });
+    emitOrdersUpdated();
+    res.json({ order });
+  };
+  app.post("/api/admin/orders/:id/assign", requireAuth, requireAdmin, handleAssignRider);
+  app.post("/api/admin/orders/:id/assign-rider", requireAuth, requireAdmin, handleAssignRider);
+  app.post("/api/admin/menu", requireAuth, requireAdmin, (req, res) => {
+    const { name, category, description, price, foodCost = 15, prepTimeMins = 8, isVeg = true, stockQty = 50, imageUrl } = req.body || {};
+    if (!name || !category || Number(price) <= 0) {
+      res.status(400).json({ error: "Item name, category, and positive price are required." });
+      return;
+    }
+    const item = {
+      id: `item_${crypto.randomUUID().slice(0, 8)}`,
+      sku: `ITN-${Math.floor(100 + Math.random() * 899)}`,
+      name: String(name).trim(),
+      category: String(category).trim(),
+      description: String(description || "Freshly prepared at Indori Tea Night hub.").trim(),
+      price: Number(price),
+      foodCost: Number(foodCost),
+      prepTimeMins: Number(prepTimeMins),
+      isVeg: Boolean(isVeg),
+      isAvailable: true,
+      isBestSeller: false,
+      slotTags: [...store.db.storeSettings.slots],
+      stockQty: Number(stockQty),
+      visualKey: "kulhad-chai",
+      imageUrl: imageUrl ? String(imageUrl) : void 0,
+      variants: [],
+      addons: []
+    };
+    store.db.menuItems.push(item);
+    recordAudit(req.authUser, "MENU_CREATED", item.name, `\u20B9${item.price}`);
+    store.save();
+    io.emit("menu:updated", { menuItems: store.db.menuItems });
+    res.status(201).json({ item });
+  });
+  app.patch("/api/admin/menu/:id", requireAuth, requireAdmin, (req, res) => {
+    const item = store.db.menuItems.find((m) => m.id === req.params.id);
+    if (!item) return void res.status(404).json({ error: "Menu item not found." });
+    if (typeof req.body?.name === "string") item.name = req.body.name.trim();
+    if (typeof req.body?.price === "number") item.price = Math.max(1, req.body.price);
+    if (typeof req.body?.foodCost === "number") item.foodCost = Math.max(0, req.body.foodCost);
+    if (typeof req.body?.stockQty === "number") item.stockQty = Math.max(0, req.body.stockQty);
+    if (typeof req.body?.isAvailable === "boolean") item.isAvailable = req.body.isAvailable;
+    if (typeof req.body?.isBestSeller === "boolean") item.isBestSeller = req.body.isBestSeller;
+    recordAudit(req.authUser, "MENU_UPDATED", item.name, `Price \u20B9${item.price}, Avail=${item.isAvailable}`);
+    store.save();
+    io.emit("menu:updated", { menuItems: store.db.menuItems });
+    res.json({ item });
+  });
+  app.post("/api/admin/menu/bulk-price", requireAuth, requireAdmin, (req, res) => {
+    const pct = Number(req.body?.percentChange || 0);
+    if (!pct || Math.abs(pct) > 50) {
+      res.status(400).json({ error: "Percentage change must be non-zero and within \xB150%." });
+      return;
+    }
+    for (const item of store.db.menuItems) item.price = Math.max(10, Math.round(item.price * (1 + pct / 100)));
+    recordAudit(req.authUser, "MENU_BULK_PRICE", "All Items", `${pct > 0 ? "+" : ""}${pct}% adjustment`);
+    store.save();
+    io.emit("menu:updated", { menuItems: store.db.menuItems });
+    res.json({ menuItems: store.db.menuItems });
+  });
+  app.patch("/api/admin/ingredients/:id", requireAuth, requireAdmin, (req, res) => {
+    const ing = store.db.ingredients.find((i) => i.id === req.params.id);
+    if (!ing) return void res.status(404).json({ error: "Ingredient not found." });
+    if (typeof req.body?.addQty === "number") ing.stockQty = Math.max(0, Number((ing.stockQty + req.body.addQty).toFixed(2)));
+    if (typeof req.body?.stockQty === "number") ing.stockQty = Math.max(0, req.body.stockQty);
+    recordAudit(req.authUser, "INVENTORY_ADJUSTED", ing.name, `Stock=${ing.stockQty} ${ing.unit}`);
+    store.save();
+    res.json({ ingredient: ing });
+  });
+  app.post("/api/admin/suppliers", requireAuth, requireAdmin, (req, res) => {
+    const { name, contactPerson, phone, category, paymentTerms = "Net 7" } = req.body || {};
+    if (!name || !phone) return void res.status(400).json({ error: "Supplier name and phone required." });
+    const supplier = {
+      id: `sup_${crypto.randomUUID().slice(0, 6)}`,
+      name: String(name).trim(),
+      contactPerson: String(contactPerson || "").trim(),
+      phone: String(phone).trim(),
+      category: String(category || "General"),
+      paymentTerms: String(paymentTerms),
+      outstandingAmount: 0
+    };
+    store.db.suppliers.push(supplier);
+    recordAudit(req.authUser, "SUPPLIER_ADDED", supplier.name, supplier.category);
+    store.save();
+    res.status(201).json({ supplier });
+  });
+  app.post("/api/admin/coupons", requireAuth, requireAdmin, (req, res) => {
+    const {
+      code,
+      title,
+      type = "FLAT",
+      value,
+      minSubtotal = 120,
+      maxDiscount = 50,
+      applicableSkus = [],
+      termsAndConditions = "Standard offer terms apply.",
+      oneTimePerUser = false
+    } = req.body || {};
+    if (!code || Number(value) <= 0) {
+      res.status(400).json({ error: "Coupon code and positive value required." });
+      return;
+    }
+    const coupon = {
+      id: `cpn_${crypto.randomUUID().slice(0, 6)}`,
+      code: String(code).trim().toUpperCase(),
+      title: String(title || `${code} Offer`),
+      type,
+      value: Number(value),
+      minSubtotal: Number(minSubtotal),
+      maxDiscount: Number(maxDiscount),
+      applicableSkus: Array.isArray(applicableSkus) ? applicableSkus : [],
+      termsAndConditions: String(termsAndConditions).trim(),
+      oneTimePerUser: Boolean(oneTimePerUser),
+      usedByUserIds: [],
+      usedByPhones: [],
+      active: true,
+      expiresAt: String(req.body?.expiresAt || "2027-12-31")
+    };
+    store.db.coupons.unshift(coupon);
+    recordAudit(req.authUser, "COUPON_CREATED", coupon.code, `${coupon.type} ${coupon.value}`);
+    recordActivity(io, req.authUser, "admin", "COUPON_CREATED", `Created coupon ${coupon.code}`);
+    store.save();
+    res.status(201).json({ coupon });
+  });
+  app.patch("/api/admin/coupons/:id", requireAuth, requireAdmin, (req, res) => {
+    const coupon = store.db.coupons.find((c) => c.id === req.params.id);
+    if (!coupon) return void res.status(404).json({ error: "Coupon not found." });
+    if (typeof req.body?.code === "string" && req.body.code.trim()) coupon.code = req.body.code.trim().toUpperCase();
+    if (typeof req.body?.title === "string") coupon.title = req.body.title.trim();
+    if (req.body?.type && ["FLAT", "PERCENTAGE", "ITEM_WISE", "CASHBACK"].includes(req.body.type)) {
+      coupon.type = req.body.type;
+    }
+    if (typeof req.body?.value === "number" && req.body.value > 0) coupon.value = req.body.value;
+    if (typeof req.body?.minSubtotal === "number") coupon.minSubtotal = Math.max(0, req.body.minSubtotal);
+    if (typeof req.body?.maxDiscount === "number") coupon.maxDiscount = Math.max(0, req.body.maxDiscount);
+    if (Array.isArray(req.body?.applicableSkus)) coupon.applicableSkus = req.body.applicableSkus;
+    if (typeof req.body?.termsAndConditions === "string") coupon.termsAndConditions = req.body.termsAndConditions.trim();
+    if (typeof req.body?.oneTimePerUser === "boolean") coupon.oneTimePerUser = req.body.oneTimePerUser;
+    if (typeof req.body?.active === "boolean") coupon.active = req.body.active;
+    if (typeof req.body?.expiresAt === "string") coupon.expiresAt = req.body.expiresAt;
+    recordAudit(req.authUser, "COUPON_UPDATED", coupon.code, `Active=${coupon.active}, Value=${coupon.value}`);
+    store.save();
+    res.json({ coupon });
+  });
+  app.delete("/api/admin/coupons/:id", requireAuth, requireAdmin, (req, res) => {
+    const existing = store.db.coupons.find((c) => c.id === req.params.id);
+    if (!existing) return void res.status(404).json({ error: "Coupon not found." });
+    store.db.coupons = store.db.coupons.filter((c) => c.id !== req.params.id);
+    recordAudit(req.authUser, "COUPON_DELETED", existing.code, "Deleted coupon");
+    store.save();
+    res.json({ ok: true });
+  });
+  app.post("/api/admin/expenses", requireAuth, requireAdmin, (req, res) => {
+    const { title, category = "Operations", amount, paymentMode = "UPI", note = "" } = req.body || {};
+    if (!title || Number(amount) <= 0) return void res.status(400).json({ error: "Expense title and positive amount required." });
+    const entry = {
+      id: `exp_${crypto.randomUUID().slice(0, 6)}`,
+      title: String(title).trim(),
+      category: String(category),
+      amount: Number(amount),
+      paymentMode: String(paymentMode),
+      date: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
+      note: String(note),
+      recordedBy: req.authUser.fullName
+    };
+    store.db.expenses.unshift(entry);
+    recordAudit(req.authUser, "EXPENSE_LOGGED", entry.title, `\u20B9${entry.amount}`);
+    store.save();
+    res.status(201).json({ expense: entry });
+  });
+  app.post("/api/admin/delivery-notices", requireAuth, requireAdmin, (req, res) => {
+    const { title, message, priority = "normal" } = req.body || {};
+    if (!title || !message) return void res.status(400).json({ error: "Notice title and message required." });
+    const notice = {
+      id: `dn_${crypto.randomUUID().slice(0, 6)}`,
+      title: String(title).trim(),
+      message: String(message).trim(),
+      priority: priority === "urgent" ? "urgent" : "normal",
+      createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+      createdBy: req.authUser.fullName
+    };
+    store.db.deliveryNotices.unshift(notice);
+    recordAudit(req.authUser, "RIDER_NOTICE_POSTED", notice.title, notice.priority);
+    store.save();
+    io.emit("delivery:notices_updated", { notices: store.db.deliveryNotices });
+    res.status(201).json({ notice });
+  });
+  app.post("/api/admin/delivery-partners/:id/settle-cod", requireAuth, requireAdmin, (req, res) => {
+    const partner = store.db.deliveryPartners.find((p) => p.id === req.params.id);
+    if (!partner) return void res.status(404).json({ error: "Partner not found." });
+    const cleared = partner.codCashHeld;
+    partner.codCashHeld = 0;
+    recordAudit(req.authUser, "COD_SETTLED", partner.name, `Settled \u20B9${cleared} via ${req.body?.method || "UPI QR"} (${partner.upiId})`);
+    store.save();
+    io.emit("delivery:partners_updated", { partners: store.db.deliveryPartners });
+    res.json({ partner });
+  });
+  app.patch("/api/admin/users/:id/role", requireAuth, requireAdmin, (req, res) => {
+    const target = store.db.users.find((u) => u.id === req.params.id);
+    if (!target) return void res.status(404).json({ error: "User not found." });
+    const nextRole = req.body?.role;
+    target.role = nextRole;
+    recordAudit(req.authUser, "RBAC_ROLE_CHANGED", target.email, `Role -> ${nextRole}`);
+    store.save();
+    res.json({ user: sanitizeUser(target) });
+  });
+  app.get("/api/charcha/state", (req, res) => {
+    const myHandle = req.authUser?.email;
+    const myId = req.authUser?.id;
+    const blockedIds = new Set(req.authUser?.blockedIds || []);
+    const blockedHandles = new Set(
+      store.db.users.filter((u) => blockedIds.has(u.id)).map((u) => u.email)
+    );
+    const isAdmin = Boolean(req.authUser && isAdminRole(req.authUser.role));
+    const visiblePosts = store.db.communityPosts.filter(
+      (p) => (isAdmin || !p.isPaused) && !blockedIds.has(p.authorId) && !blockedHandles.has(p.authorHandle)
+    );
+    const visibleProjects = store.db.projects.filter(
+      (p) => (isAdmin || !p.isPaused) && !blockedIds.has(p.ownerId)
+    );
+    res.json({
+      posts: visiblePosts,
+      ideas: store.db.ideas.filter((i) => !blockedIds.has(i.authorId)),
+      projects: visibleProjects,
+      agreements: store.db.agreements,
+      challenges: store.db.challenges,
+      notifications: myId ? store.db.notifications.filter((n) => n.userId === myId) : [],
+      messages: myHandle ? store.db.messages.filter(
+        (m) => (m.fromHandle === myHandle || m.toHandle === myHandle) && !blockedHandles.has(m.fromHandle) && !blockedHandles.has(m.toHandle)
+      ) : [],
+      professionalFields: PROFESSIONAL_FIELDS
+    });
+  });
+  app.post("/api/charcha/posts", requireAuth, (req, res) => {
+    const me = req.authUser;
+    if (me.isBlocked || me.isRestricted) {
+      res.status(403).json({ error: "Your account is restricted from publishing posts." });
+      return;
+    }
+    const { title, body, category, imageUrl, visualTag } = req.body || {};
+    if (!title || !body) return void res.status(400).json({ error: "Post title and content are required." });
+    const post = {
+      id: `post_${crypto.randomUUID().slice(0, 8)}`,
+      authorId: me.id,
+      authorName: me.fullName,
+      authorHandle: me.email,
+      category: String(category || "Open Community"),
+      title: String(title).trim(),
+      body: String(body).trim(),
+      imageUrl: imageUrl ? String(imageUrl) : void 0,
+      visualTag: visualTag ? String(visualTag).trim() : void 0,
+      likes: [],
+      savedBy: [],
+      comments: [],
+      reports: [],
+      isPaused: false,
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    store.db.communityPosts.unshift(post);
+    recordActivity(io, me, "charcha", "COMMUNITY_POST", `Posted "${post.title}"`);
+    store.save();
+    io.emit("community:post_created", { post });
+    res.status(201).json({ post });
+  });
+  app.post("/api/charcha/posts/:id/like", requireAuth, (req, res) => {
+    const post = store.db.communityPosts.find((p) => p.id === req.params.id);
+    if (!post) return void res.status(404).json({ error: "Post not found." });
+    const idx = post.likes.indexOf(req.authUser.id);
+    if (idx === -1) post.likes.push(req.authUser.id);
+    else post.likes.splice(idx, 1);
+    store.save();
+    res.json({ post });
+  });
+  app.post("/api/charcha/posts/:id/save", requireAuth, (req, res) => {
+    const post = store.db.communityPosts.find((p) => p.id === req.params.id);
+    if (!post) return void res.status(404).json({ error: "Post not found." });
+    const idx = post.savedBy.indexOf(req.authUser.id);
+    if (idx === -1) post.savedBy.push(req.authUser.id);
+    else post.savedBy.splice(idx, 1);
+    store.save();
+    res.json({ post });
+  });
+  app.post("/api/charcha/posts/:id/comment", requireAuth, (req, res) => {
+    const post = store.db.communityPosts.find((p) => p.id === req.params.id);
+    const text = String(req.body?.text || "").trim();
+    if (!post || !text) return void res.status(400).json({ error: "Comment required." });
+    post.comments.push({
+      id: `cm_${crypto.randomUUID().slice(0, 6)}`,
+      authorName: req.authUser.fullName,
+      authorHandle: req.authUser.email,
+      text,
+      at: (/* @__PURE__ */ new Date()).toISOString()
+    });
+    store.save();
+    res.json({ post });
+  });
+  app.post("/api/charcha/posts/:id/report", requireAuth, (req, res) => {
+    const post = store.db.communityPosts.find((p) => p.id === req.params.id);
+    if (!post) return void res.status(404).json({ error: "Post not found." });
+    post.reports.push({ userId: req.authUser.id, reason: String(req.body?.reason || "Flagged"), at: (/* @__PURE__ */ new Date()).toISOString() });
+    store.save();
+    res.json({ ok: true });
+  });
+  app.post("/api/charcha/ideas", requireAuth, (req, res) => {
+    const {
+      title,
+      shortDescription,
+      detailedDescription,
+      category,
+      problemStatement = "",
+      proposedSolution = "",
+      expectedImpact = "",
+      requiredSkills = [],
+      estimatedBudget = "Bootstrapped",
+      expectedTimeline = "8 Weeks",
+      collaborationRequired = true,
+      visibility = "Public"
+    } = req.body || {};
+    const cleanIdeaText = String(shortDescription || "").trim();
+    if (!cleanIdeaText) {
+      res.status(400).json({ error: "Please write your idea (max 300 characters)." });
+      return;
+    }
+    if (cleanIdeaText.length > 300) {
+      res.status(400).json({ error: `Idea exceeds 300 characters (${cleanIdeaText.length}/300).` });
+      return;
+    }
+    const me = req.authUser;
+    const idea = {
+      id: `idea_${crypto.randomUUID().slice(0, 8)}`,
+      authorId: me.id,
+      authorName: me.fullName,
+      authorHandle: me.email,
+      title: String(title || cleanIdeaText.slice(0, 48)).trim(),
+      shortDescription: cleanIdeaText,
+      detailedDescription: String(detailedDescription || cleanIdeaText).trim(),
+      category: String(category || "Other Professional Fields"),
+      problemStatement: String(problemStatement || cleanIdeaText).trim(),
+      proposedSolution: String(proposedSolution || cleanIdeaText).trim(),
+      expectedImpact: String(expectedImpact || "Community impact").trim(),
+      requiredSkills: Array.isArray(requiredSkills) ? requiredSkills.map((s) => String(s).trim()).filter(Boolean) : String(requiredSkills).split(",").map((s) => s.trim()).filter(Boolean),
+      estimatedBudget: String(estimatedBudget),
+      expectedTimeline: String(expectedTimeline),
+      collaborationRequired: Boolean(collaborationRequired),
+      visibility: visibility === "Community" ? "Community" : "Public",
+      status: "Under Review",
+      votes: [],
+      reviews: [],
+      comments: [],
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    store.db.ideas.push(idea);
+    store.save();
+    io.emit("idea:updated", { idea });
+    res.status(201).json({ idea });
+  });
+  app.post("/api/charcha/ideas/:id/vote", requireAuth, (req, res) => {
+    const idea = store.db.ideas.find((i) => i.id === req.params.id);
+    if (!idea) return void res.status(404).json({ error: "Idea not found." });
+    if (idea.votes.includes(req.authUser.id)) {
+      res.status(400).json({ error: "You can like an idea only once." });
+      return;
+    }
+    idea.votes.push(req.authUser.id);
+    store.save();
+    io.emit("idea:updated", { idea });
+    res.json({ idea });
+  });
+  app.post("/api/charcha/ideas/:id/review", requireAuth, (req, res) => {
+    const idea = store.db.ideas.find((i) => i.id === req.params.id);
+    if (!idea) return void res.status(404).json({ error: "Idea not found." });
+    const me = req.authUser;
+    if (idea.authorId === me.id) {
+      res.status(400).json({ error: "Independent review rule: authors cannot score their own idea." });
+      return;
+    }
+    const { feasibilityScore = 8, clarityScore = 8, impactScore = 8, note } = req.body || {};
+    if (!note || String(note).trim().length < 5) {
+      res.status(400).json({ error: "Please write constructive evaluation feedback." });
+      return;
+    }
+    idea.reviews.push({
+      id: `rev_${crypto.randomUUID().slice(0, 6)}`,
+      reviewerName: me.fullName,
+      reviewerHandle: me.email,
+      feasibilityScore: Math.min(10, Math.max(1, Number(feasibilityScore))),
+      clarityScore: Math.min(10, Math.max(1, Number(clarityScore))),
+      impactScore: Math.min(10, Math.max(1, Number(impactScore))),
+      note: String(note).trim(),
+      at: (/* @__PURE__ */ new Date()).toISOString()
+    });
+    store.save();
+    io.emit("idea:updated", { idea });
+    res.json({ idea });
+  });
+  app.post("/api/charcha/ideas/:id/comment", requireAuth, (req, res) => {
+    const idea = store.db.ideas.find((i) => i.id === req.params.id);
+    const text = String(req.body?.text || "").trim();
+    if (!idea || !text) return void res.status(400).json({ error: "Comment text required." });
+    idea.comments.push({
+      id: `ic_${crypto.randomUUID().slice(0, 6)}`,
+      authorName: req.authUser.fullName,
+      authorHandle: req.authUser.email,
+      text,
+      at: (/* @__PURE__ */ new Date()).toISOString()
+    });
+    store.save();
+    res.json({ idea });
+  });
+  app.post("/api/charcha/ideas/:id/status", requireAuth, (req, res) => {
+    const idea = store.db.ideas.find((i) => i.id === req.params.id);
+    if (!idea) return void res.status(404).json({ error: "Idea not found." });
+    const me = req.authUser;
+    const { status, appealNote, launchProject } = req.body || {};
+    if (status === "Appealed") {
+      if (idea.authorId !== me.id) return void res.status(403).json({ error: "Only author can submit appeal." });
+      idea.status = "Appealed";
+      idea.appealNote = String(appealNote || "Requesting fresh community review after revisions.").trim();
+    } else if (isAdminRole(me.role) || idea.authorId === me.id) {
+      if (status) idea.status = status;
+    } else {
+      return void res.status(403).json({ error: "Only reviewers/admins or author can transition status." });
+    }
+    let createdProject;
+    if (launchProject && !idea.linkedProjectId) {
+      idea.status = "Approved for Collaboration";
+      createdProject = {
+        id: `proj_${crypto.randomUUID().slice(0, 8)}`,
+        ideaId: idea.id,
+        title: idea.title,
+        summary: idea.shortDescription,
+        category: idea.category,
+        ownerId: idea.authorId,
+        ownerHandle: idea.authorHandle,
+        isOpenLoop: true,
+        neededSkills: idea.requiredSkills,
+        completedSummary: "Idea approved in Arena; workspace initialized.",
+        remainingTasksSummary: "Assemble department leads & finalize Agreement v1.",
+        status: "Open Loop",
+        members: [
+          {
+            userId: idea.authorId,
+            name: idea.authorName,
+            handle: idea.authorHandle,
+            roleTitle: "Idea Originator",
+            department: "Business & Planning",
+            skills: [],
+            contributionScore: 20,
+            joinedAt: (/* @__PURE__ */ new Date()).toISOString()
+          }
+        ],
+        tasks: [],
+        milestones: [
+          { id: `ms_${crypto.randomUUID().slice(0, 5)}`, title: "Team & Agreement Lock", targetDate: "2027-01-15", completed: false }
+        ],
+        discussions: [],
+        createdAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      idea.linkedProjectId = createdProject.id;
+      store.db.projects.unshift(createdProject);
+    }
+    store.save();
+    io.emit("idea:updated", { idea });
+    if (createdProject) io.emit("project:updated", { project: createdProject });
+    res.json({ idea, project: createdProject });
+  });
+  app.post("/api/charcha/projects", requireAuth, (req, res) => {
+    const me = req.authUser;
+    if (me.isBlocked || me.isRestricted) {
+      return void res.status(403).json({ error: "Your account is restricted from creating projects." });
+    }
+    const {
+      title,
+      summary,
+      category,
+      loopCategory = "Ideas",
+      isOpenLoop = true,
+      neededSkills = [],
+      completedSummary = "",
+      remainingTasksSummary = "",
+      stepTarget = 6,
+      firstStepText = ""
+    } = req.body || {};
+    if (!title || !summary) return void res.status(400).json({ error: "Project title and summary required." });
+    const initialSteps = [];
+    if (String(firstStepText || "").trim().length >= 15) {
+      initialSteps.push({
+        id: `step_${crypto.randomUUID().slice(0, 6)}`,
+        stepNumber: 1,
+        authorId: me.id,
+        authorName: me.fullName,
+        authorHandle: me.email,
+        text: String(firstStepText).trim().slice(0, 400),
+        helpfulUserIds: [],
+        createdAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+    }
+    const project = {
+      id: `proj_${crypto.randomUUID().slice(0, 8)}`,
+      title: String(title).trim(),
+      summary: String(summary).trim(),
+      category: String(category || "Technology and Software Development"),
+      loopCategory: ["Ideas", "Problems", "Learning", "Stories"].includes(String(loopCategory)) ? loopCategory : "Ideas",
+      ownerId: me.id,
+      ownerHandle: me.email,
+      isOpenLoop: Boolean(isOpenLoop),
+      isFeatured: false,
+      isPaused: false,
+      stepTarget: Math.max(3, Math.min(20, Number(stepTarget) || 6)),
+      views: 1,
+      bookmarkedBy: [],
+      subscribedBy: [me.id],
+      steps: initialSteps,
+      neededSkills: Array.isArray(neededSkills) ? neededSkills : String(neededSkills).split(",").map((s) => s.trim()).filter(Boolean),
+      completedSummary: String(completedSummary || "Initial concept scoped."),
+      remainingTasksSummary: String(remainingTasksSummary || "Seeking cross-functional builders."),
+      status: isOpenLoop ? "Open Loop" : "Active",
+      members: [
+        {
+          userId: me.id,
+          name: me.fullName,
+          handle: me.email,
+          roleTitle: "Project Initiator",
+          department: "Business & Planning",
+          skills: me.skills,
+          contributionScore: 25,
+          joinedAt: (/* @__PURE__ */ new Date()).toISOString()
+        }
+      ],
+      tasks: [],
+      milestones: [],
+      discussions: [],
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    store.db.projects.unshift(project);
+    recordActivity(io, me, "charcha", "PROJECT_CREATED", `Launched ${project.status} "${project.title}"`);
+    store.save();
+    io.emit("project:updated", { project });
+    res.status(201).json({ project });
+  });
+  app.post("/api/charcha/projects/:id/steps", requireAuth, (req, res) => {
+    const me = req.authUser;
+    if (me.isBlocked || me.isRestricted) {
+      return void res.status(403).json({ error: "Your account is restricted from adding steps." });
+    }
+    const project = store.db.projects.find((p) => p.id === req.params.id);
+    if (!project) return void res.status(404).json({ error: "Open Loop project not found." });
+    const cleanText = String(req.body?.text || "").trim();
+    if (cleanText.length < 15 || cleanText.length > 400) {
+      return void res.status(400).json({ error: "Step contribution must be between 15 and 400 characters." });
+    }
+    if (!Array.isArray(project.steps)) project.steps = [];
+    const step = {
+      id: `step_${crypto.randomUUID().slice(0, 6)}`,
+      stepNumber: project.steps.length + 1,
+      authorId: me.id,
+      authorName: me.fullName,
+      authorHandle: me.email,
+      text: cleanText,
+      imageUrl: req.body?.imageUrl ? String(req.body.imageUrl) : void 0,
+      helpfulUserIds: [],
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    project.steps.push(step);
+    const member = project.members.find((m) => m.userId === me.id);
+    if (member) {
+      member.contributionScore += 15;
+    } else {
+      project.members.push({
+        userId: me.id,
+        name: me.fullName,
+        handle: me.email,
+        roleTitle: "Loop Contributor",
+        department: "Community & Ideas",
+        skills: me.skills,
+        contributionScore: 15,
+        joinedAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+    }
+    recordActivity(io, me, "charcha", "OPEN_LOOP_STEP", `Added Step #${step.stepNumber} to "${project.title}"`);
+    store.save();
+    io.emit("project:updated", { project });
+    res.status(201).json({ project, step });
+  });
+  app.post("/api/charcha/projects/:id/steps/:stepId/helpful", requireAuth, (req, res) => {
+    const project = store.db.projects.find((p) => p.id === req.params.id);
+    const step = project?.steps?.find((s) => s.id === req.params.stepId);
+    if (!project || !step) return void res.status(404).json({ error: "Step not found." });
+    const idx = step.helpfulUserIds.indexOf(req.authUser.id);
+    if (idx === -1) step.helpfulUserIds.push(req.authUser.id);
+    else step.helpfulUserIds.splice(idx, 1);
+    store.save();
+    io.emit("project:updated", { project });
+    res.json({ project });
+  });
+  app.post("/api/charcha/projects/:id/bookmark", requireAuth, (req, res) => {
+    const project = store.db.projects.find((p) => p.id === req.params.id);
+    if (!project) return void res.status(404).json({ error: "Project not found." });
+    if (!Array.isArray(project.bookmarkedBy)) project.bookmarkedBy = [];
+    const idx = project.bookmarkedBy.indexOf(req.authUser.id);
+    if (idx === -1) project.bookmarkedBy.push(req.authUser.id);
+    else project.bookmarkedBy.splice(idx, 1);
+    store.save();
+    res.json({ project });
+  });
+  app.post("/api/charcha/projects/:id/subscribe", requireAuth, (req, res) => {
+    const project = store.db.projects.find((p) => p.id === req.params.id);
+    if (!project) return void res.status(404).json({ error: "Project not found." });
+    if (!Array.isArray(project.subscribedBy)) project.subscribedBy = [];
+    const idx = project.subscribedBy.indexOf(req.authUser.id);
+    if (idx === -1) project.subscribedBy.push(req.authUser.id);
+    else project.subscribedBy.splice(idx, 1);
+    store.save();
+    res.json({ project });
+  });
+  app.post("/api/charcha/projects/:id/join", requireAuth, (req, res) => {
+    const project = store.db.projects.find((p) => p.id === req.params.id);
+    if (!project) return void res.status(404).json({ error: "Project not found." });
+    const me = req.authUser;
+    if (!project.members.some((m) => m.userId === me.id)) {
+      project.members.push({
+        userId: me.id,
+        name: me.fullName,
+        handle: me.email,
+        roleTitle: String(req.body?.roleTitle || "Collaborator"),
+        department: String(req.body?.department || "Technology & Software"),
+        skills: me.skills,
+        contributionScore: 10,
+        joinedAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+      createNotification(project.ownerId, "New Collaborator Joined", `${me.fullName} joined ${project.title}.`, "/community?tab=projects");
+    }
+    store.save();
+    io.emit("project:updated", { project });
+    res.json({ project });
+  });
+  app.post("/api/charcha/projects/:id/tasks", requireAuth, (req, res) => {
+    const project = store.db.projects.find((p) => p.id === req.params.id);
+    if (!project) return void res.status(404).json({ error: "Project not found." });
+    const { title, department = "Technology & Software", assigneeHandle, dueDate = "2027-01-15" } = req.body || {};
+    if (!title) return void res.status(400).json({ error: "Task title required." });
+    project.tasks.push({
+      id: `tsk_${crypto.randomUUID().slice(0, 6)}`,
+      title: String(title).trim(),
+      department: String(department),
+      assigneeHandle: String(assigneeHandle || req.authUser.email),
+      status: "Open",
+      dueDate: String(dueDate)
+    });
+    store.save();
+    io.emit("project:updated", { project });
+    res.json({ project });
+  });
+  app.patch("/api/charcha/projects/:id/tasks/:taskId", requireAuth, (req, res) => {
+    const project = store.db.projects.find((p) => p.id === req.params.id);
+    const task = project?.tasks.find((t) => t.id === req.params.taskId);
+    if (!project || !task) return void res.status(404).json({ error: "Task not found." });
+    if (req.body?.status) task.status = req.body.status;
+    if (req.body?.deliverableNote) task.deliverableNote = String(req.body.deliverableNote);
+    if (task.status === "Done") {
+      const member = project.members.find((m) => m.handle === task.assigneeHandle);
+      if (member) member.contributionScore += 15;
+    }
+    store.save();
+    io.emit("project:updated", { project });
+    res.json({ project });
+  });
+  app.post("/api/charcha/projects/:id/discuss", requireAuth, (req, res) => {
+    const project = store.db.projects.find((p) => p.id === req.params.id);
+    const text = String(req.body?.text || "").trim();
+    if (!project || !text) return void res.status(400).json({ error: "Message required." });
+    project.discussions.push({
+      id: `pd_${crypto.randomUUID().slice(0, 6)}`,
+      authorName: req.authUser.fullName,
+      authorHandle: req.authUser.email,
+      text,
+      at: (/* @__PURE__ */ new Date()).toISOString()
+    });
+    store.save();
+    io.emit("project:updated", { project });
+    res.json({ project });
+  });
+  app.post("/api/charcha/projects/:id/complete", requireAuth, (req, res) => {
+    const project = store.db.projects.find((p) => p.id === req.params.id);
+    if (!project) return void res.status(404).json({ error: "Project not found." });
+    project.status = "Completed";
+    project.isOpenLoop = false;
+    project.completionRecord = {
+      completedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      summary: String(req.body?.summary || "All milestones delivered and verified by team."),
+      verifiedContributors: project.members.map((m) => `${m.name} (${m.handle}) \u2014 ${m.roleTitle}`)
+    };
+    store.save();
+    io.emit("project:updated", { project });
+    res.json({ project });
+  });
+  app.post("/api/charcha/agreements", requireAuth, (req, res) => {
+    const { projectId, splits = [], sections } = req.body || {};
+    const project = store.db.projects.find((p) => p.id === projectId);
+    if (!project) return void res.status(404).json({ error: "Project not found." });
+    const me = req.authUser;
+    const finalSplits = Array.isArray(splits) && splits.length > 0 ? splits : project.members.map((m) => ({
+      memberHandle: m.handle,
+      memberName: m.name,
+      role: m.roleTitle,
+      revenueSharePct: 0,
+      equityOrCreditNote: "Negotiate split explicitly",
+      backgroundIpDeclared: "None declared yet",
+      approved: false
+    }));
+    const agreement = {
+      id: `agr_${crypto.randomUUID().slice(0, 8)}`,
+      projectId: project.id,
+      projectTitle: project.title,
+      version: 1,
+      createdByHandle: me.email,
+      sections: Array.isArray(sections) && sections.length === 18 ? sections : AGREEMENT_TEMPLATE_SECTIONS.map((s) => ({ key: s.key, title: s.title, content: s.defaultText })),
+      splits: finalSplits,
+      changeHistory: [{ version: 1, editedBy: me.email, note: "Created agreement draft for team review", at: (/* @__PURE__ */ new Date()).toISOString() }],
+      status: "Negotiating",
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    store.db.agreements.unshift(agreement);
+    store.save();
+    res.status(201).json({ agreement });
+  });
+  app.patch("/api/charcha/agreements/:id", requireAuth, (req, res) => {
+    const agreement = store.db.agreements.find((a) => a.id === req.params.id);
+    if (!agreement) return void res.status(404).json({ error: "Agreement not found." });
+    if (agreement.status === "Locked") return void res.status(400).json({ error: "Locked agreements cannot be altered." });
+    const me = req.authUser;
+    if (Array.isArray(req.body?.splits)) {
+      const sum = req.body.splits.reduce((acc, s) => acc + Number(s.revenueSharePct || 0), 0);
+      if (sum > 100) return void res.status(400).json({ error: `Total revenue share cannot exceed 100% (currently ${sum}%).` });
+      agreement.splits = req.body.splits.map((s) => ({
+        ...s,
+        revenueSharePct: Number(s.revenueSharePct || 0),
+        approved: false,
+        approvedAt: void 0
+      }));
+    }
+    if (Array.isArray(req.body?.sections)) agreement.sections = req.body.sections;
+    agreement.version += 1;
+    agreement.status = "Negotiating";
+    agreement.changeHistory.unshift({
+      version: agreement.version,
+      editedBy: me.email,
+      note: String(req.body?.note || "Updated split or clause terms \u2014 approvals reset for review."),
+      at: (/* @__PURE__ */ new Date()).toISOString()
+    });
+    store.save();
+    res.json({ agreement });
+  });
+  app.post("/api/charcha/agreements/:id/approve", requireAuth, (req, res) => {
+    const agreement = store.db.agreements.find((a) => a.id === req.params.id);
+    if (!agreement) return void res.status(404).json({ error: "Agreement not found." });
+    const me = req.authUser;
+    const split = agreement.splits.find((s) => s.memberHandle === me.email);
+    if (!split) return void res.status(403).json({ error: "Only listed project collaborators can approve." });
+    split.approved = true;
+    split.approvedAt = (/* @__PURE__ */ new Date()).toISOString();
+    if (agreement.splits.every((s) => s.approved)) agreement.status = "All Approved";
+    store.save();
+    res.json({ agreement });
+  });
+  app.post("/api/charcha/challenges", requireAuth, (req, res) => {
+    const me = req.authUser;
+    if (me.isBlocked || me.isRestricted) {
+      return void res.status(403).json({ error: "Your account is restricted from creating challenges." });
+    }
+    const { title, sponsor, category = "Social Impact", reward, deadline, description } = req.body || {};
+    if (!title || !description) {
+      return void res.status(400).json({ error: "Challenge title and description are required." });
+    }
+    const challenge = {
+      id: `chg_${crypto.randomUUID().slice(0, 6)}`,
+      title: String(title).trim(),
+      sponsor: String(sponsor || me.fullName).trim(),
+      category: String(category).trim(),
+      reward: String(reward || "Featured Recognition & Tapri Credits").trim(),
+      deadline: String(deadline || "2027-03-31").trim(),
+      description: String(description).trim(),
+      createdByHandle: me.email,
+      status: "Active",
+      participantHandles: [me.email],
+      submissions: []
+    };
+    store.db.challenges.unshift(challenge);
+    recordActivity(io, me, "charcha", "CHALLENGE_CREATED", `Created challenge "${challenge.title}"`);
+    store.save();
+    io.emit("project:updated", { at: Date.now() });
+    res.status(201).json({ challenge });
+  });
+  app.post("/api/charcha/challenges/:id/join", requireAuth, (req, res) => {
+    const ch = store.db.challenges.find((c) => c.id === req.params.id);
+    if (!ch) return void res.status(404).json({ error: "Challenge not found." });
+    if (ch.status === "Terminated") return void res.status(400).json({ error: "Challenge has been terminated." });
+    if (!ch.participantHandles.includes(req.authUser.email)) ch.participantHandles.push(req.authUser.email);
+    recordActivity(io, req.authUser, "charcha", "CHALLENGE_JOINED", `Joined "${ch.title}"`);
+    store.save();
+    res.json({ challenge: ch });
+  });
+  app.post("/api/charcha/challenges/:id/submit", requireAuth, (req, res) => {
+    const ch = store.db.challenges.find((c) => c.id === req.params.id);
+    if (!ch) return void res.status(404).json({ error: "Challenge not found." });
+    if (ch.status === "Terminated") return void res.status(400).json({ error: "Challenge has been terminated." });
+    const { title, summary } = req.body || {};
+    if (!title || !summary) return void res.status(400).json({ error: "Submission title and summary required." });
+    ch.submissions.unshift({
+      id: `sub_${crypto.randomUUID().slice(0, 6)}`,
+      authorHandle: req.authUser.email,
+      title: String(title).trim(),
+      summary: String(summary).trim(),
+      at: (/* @__PURE__ */ new Date()).toISOString()
+    });
+    recordActivity(io, req.authUser, "charcha", "CHALLENGE_SUBMITTED", `Submitted "${title}" to "${ch.title}"`);
+    store.save();
+    res.json({ challenge: ch });
+  });
+  app.patch("/api/admin/charcha/posts/:id", requireAuth, requireAdmin, (req, res) => {
+    const post = store.db.communityPosts.find((p) => p.id === req.params.id);
+    if (!post) return void res.status(404).json({ error: "Post not found." });
+    if (typeof req.body?.isPaused === "boolean") post.isPaused = req.body.isPaused;
+    recordAudit(req.authUser, "POST_MODERATION", post.title, `Paused=${post.isPaused}`);
+    recordActivity(io, req.authUser, "admin", "POST_MODERATED", `${post.isPaused ? "Paused" : "Resumed"} post "${post.title}"`);
+    store.save();
+    io.emit("community:post_created", { post });
+    res.json({ post });
+  });
+  app.delete("/api/admin/charcha/posts/:id", requireAuth, requireAdmin, (req, res) => {
+    const existing = store.db.communityPosts.find((p) => p.id === req.params.id);
+    if (!existing) return void res.status(404).json({ error: "Post not found." });
+    store.db.communityPosts = store.db.communityPosts.filter((p) => p.id !== req.params.id);
+    recordAudit(req.authUser, "POST_DELETED", existing.title, `Deleted post by ${existing.authorHandle}`);
+    recordActivity(io, req.authUser, "admin", "POST_DELETED", `Deleted community post "${existing.title}"`);
+    store.save();
+    io.emit("community:post_created", { at: Date.now() });
+    res.json({ ok: true });
+  });
+  app.patch("/api/admin/charcha/projects/:id", requireAuth, requireAdmin, (req, res) => {
+    const project = store.db.projects.find((p) => p.id === req.params.id);
+    if (!project) return void res.status(404).json({ error: "Project not found." });
+    if (typeof req.body?.title === "string" && req.body.title.trim()) project.title = req.body.title.trim();
+    if (typeof req.body?.summary === "string") project.summary = req.body.summary.trim();
+    if (req.body?.status && ["Open Loop", "Active", "Completed"].includes(req.body.status)) {
+      project.status = req.body.status;
+      project.isOpenLoop = req.body.status === "Open Loop";
+    }
+    if (typeof req.body?.isPaused === "boolean") project.isPaused = req.body.isPaused;
+    if (typeof req.body?.isFeatured === "boolean") project.isFeatured = req.body.isFeatured;
+    recordAudit(req.authUser, "PROJECT_UPDATED", project.title, `Status=${project.status}, Paused=${project.isPaused}`);
+    recordActivity(io, req.authUser, "admin", "PROJECT_MODERATED", `Updated project "${project.title}"`);
+    store.save();
+    io.emit("project:updated", { project });
+    res.json({ project });
+  });
+  app.delete("/api/admin/charcha/projects/:id", requireAuth, requireAdmin, (req, res) => {
+    const existing = store.db.projects.find((p) => p.id === req.params.id);
+    if (!existing) return void res.status(404).json({ error: "Project not found." });
+    store.db.projects = store.db.projects.filter((p) => p.id !== req.params.id);
+    recordAudit(req.authUser, "PROJECT_DELETED", existing.title, "Removed project");
+    recordActivity(io, req.authUser, "admin", "PROJECT_DELETED", `Deleted project "${existing.title}"`);
+    store.save();
+    io.emit("project:updated", { at: Date.now() });
+    res.json({ ok: true });
+  });
+  app.patch("/api/admin/charcha/challenges/:id", requireAuth, requireAdmin, (req, res) => {
+    const ch = store.db.challenges.find((c) => c.id === req.params.id);
+    if (!ch) return void res.status(404).json({ error: "Challenge not found." });
+    if (typeof req.body?.title === "string" && req.body.title.trim()) ch.title = req.body.title.trim();
+    if (typeof req.body?.sponsor === "string") ch.sponsor = req.body.sponsor.trim();
+    if (typeof req.body?.reward === "string") ch.reward = req.body.reward.trim();
+    if (typeof req.body?.deadline === "string") ch.deadline = req.body.deadline.trim();
+    if (typeof req.body?.description === "string") ch.description = req.body.description.trim();
+    if (req.body?.status === "Active" || req.body?.status === "Terminated") ch.status = req.body.status;
+    recordAudit(req.authUser, "CHALLENGE_UPDATED", ch.title, `Status=${ch.status}`);
+    recordActivity(io, req.authUser, "admin", "CHALLENGE_MODERATED", `Set challenge "${ch.title}" to ${ch.status}`);
+    store.save();
+    io.emit("project:updated", { at: Date.now() });
+    res.json({ challenge: ch });
+  });
+  app.delete("/api/admin/charcha/challenges/:id", requireAuth, requireAdmin, (req, res) => {
+    const existing = store.db.challenges.find((c) => c.id === req.params.id);
+    if (!existing) return void res.status(404).json({ error: "Challenge not found." });
+    store.db.challenges = store.db.challenges.filter((c) => c.id !== req.params.id);
+    recordAudit(req.authUser, "CHALLENGE_DELETED", existing.title, "Deleted challenge");
+    store.save();
+    io.emit("project:updated", { at: Date.now() });
+    res.json({ ok: true });
+  });
+  app.post("/api/charcha/messages", requireAuth, (req, res) => {
+    const me = req.authUser;
+    if (me.isBlocked || me.isRestricted) {
+      return void res.status(403).json({ error: "Your account is restricted from sending messages." });
+    }
+    const { toHandle, text, projectId } = req.body || {};
+    if (!toHandle || !text) return void res.status(400).json({ error: "Recipient and message required." });
+    const recipient = store.db.users.find((u) => u.email === String(toHandle).trim().toLowerCase());
+    if (recipient && (recipient.blockedIds.includes(me.id) || me.blockedIds.includes(recipient.id))) {
+      return void res.status(403).json({ error: "Messaging blocked between these users." });
+    }
+    const msg = {
+      id: `dm_${crypto.randomUUID().slice(0, 6)}`,
+      fromHandle: me.email,
+      fromName: me.fullName,
+      toHandle: String(toHandle).trim().toLowerCase(),
+      projectId: projectId ? String(projectId) : void 0,
+      text: String(text).trim(),
+      at: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    store.db.messages.push(msg);
+    if (recipient) {
+      createNotification(recipient.id, `Message from ${me.fullName}`, msg.text.slice(0, 80), "/community?tab=messages");
+    }
+    recordActivity(io, me, "charcha", "DIRECT_MESSAGE", `Sent DM to ${msg.toHandle}`);
+    store.save();
+    res.status(201).json({ message: msg });
+  });
+  app.post("/api/charcha/notifications/read-all", requireAuth, (req, res) => {
+    for (const n of store.db.notifications) {
+      if (n.userId === req.authUser.id) n.read = true;
+    }
+    store.save();
+    res.json({ ok: true });
+  });
+  const resolveSiteBaseUrl = (req) => {
+    const envUrl = process.env.APP_URL?.trim();
+    if (envUrl && envUrl.startsWith("http") && !envUrl.includes("MY_APP_URL")) {
+      return envUrl.replace(/\/+$/, "");
+    }
+    const host = req.get("x-forwarded-host") || req.get("host") || `localhost:${PORT}`;
+    const proto = req.get("x-forwarded-proto") || req.protocol || "http";
+    return `${proto}://${host}`.replace(/\/+$/, "");
+  };
+  app.get("/robots.txt", (req, res) => {
+    const baseUrl = resolveSiteBaseUrl(req);
+    const lines = [
+      "User-agent: *",
+      "Allow: /",
+      "Allow: /community",
+      "Allow: /indore/",
+      "Allow: /orders",
+      "Allow: /refund-policy",
+      "Disallow: /admin",
+      "Disallow: /admin/login",
+      "Disallow: /delivery-partner",
+      "Disallow: /api/",
+      "",
+      `Sitemap: ${baseUrl}/sitemap.xml`
+    ];
+    res.type("text/plain").send(`${lines.join("\n")}
+`);
+  });
+  app.get("/sitemap.xml", (req, res) => {
+    const baseUrl = resolveSiteBaseUrl(req);
+    const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+    const urls = [
+      { loc: `${baseUrl}/`, changefreq: "daily", priority: "1.0" },
+      { loc: `${baseUrl}/community`, changefreq: "daily", priority: "0.95" },
+      { loc: `${baseUrl}/indore/vijay-nagar`, changefreq: "weekly", priority: "0.85" },
+      { loc: `${baseUrl}/indore/bhawarkuan`, changefreq: "weekly", priority: "0.85" },
+      { loc: `${baseUrl}/indore/sarafa`, changefreq: "weekly", priority: "0.85" },
+      { loc: `${baseUrl}/orders`, changefreq: "weekly", priority: "0.6" },
+      { loc: `${baseUrl}/refund-policy`, changefreq: "monthly", priority: "0.5" }
+    ];
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${urls.map(
+      (u) => `  <url>
+    <loc>${u.loc}</loc>
+    <lastmod>${today}</lastmod>
+    <changefreq>${u.changefreq}</changefreq>
+    <priority>${u.priority}</priority>
+  </url>`
+    ).join("\n")}
+</urlset>
+`;
+    res.type("application/xml").send(xml);
+  });
+  app.use("/api", (_req, res) => {
+    res.status(404).json({ error: "API route not found" });
+  });
+  if (BACKEND_ONLY) {
+    app.get("/", (_req, res) => {
+      res.json({
+        ok: true,
+        mode: "backend-only",
+        stack: "MERN",
+        db: getMongoStatus(),
+        service: "chai-pe-charcha-itn-api"
+      });
+    });
+  } else if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
+    const vite = await createViteServer({
+      configFile: path.resolve(process.cwd(), "vite.config.js"),
+      server: { middlewareMode: true },
+      appType: "spa"
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), "dist");
+    app.use(express.static(distDir));
+    app.get("*", (_req, res) => res.sendFile(path.join(distDir, "index.html")));
+  }
+  server.listen(PORT, "0.0.0.0", () => {
+    console.log(
+      `Chai Pe Charcha \u2014 Powered by ITN ${BACKEND_ONLY ? "API backend" : "server"} listening on http://0.0.0.0:${PORT}`
+    );
+  });
+}
+startServer().catch((err) => {
+  console.error("Fatal server startup error:", err);
+  process.exit(1);
+});

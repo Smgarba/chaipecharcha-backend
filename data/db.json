@@ -1,0 +1,3089 @@
+{
+  "users": [
+    {
+      "id": "usr_admin_1",
+      "fullName": "Aarav Joshi",
+      "username": "admin",
+      "email": "admin@chaipecharcha.in",
+      "contactEmail": "ops@chaipecharcha.in",
+      "phone": "9826000001",
+      "role": "admin",
+      "country": "India",
+      "preferredLanguage": "Hindi / English",
+      "location": "Vijay Nagar, Indore",
+      "bio": "Operations Lead at Chai Pe Charcha — Powered by ITN. Overseeing kitchen dispatch, partner fleet, and community governance.",
+      "education": "MBA Operations, Devi Ahilya Vishwavidyalaya",
+      "professionalBackground": "Hospitality & Supply Chain Ops",
+      "skills": [
+        "Operations",
+        "Supply Chain",
+        "Finance",
+        "Community Governance"
+      ],
+      "interests": [
+        "Late-Night Food Tech",
+        "Youth Entrepreneurship"
+      ],
+      "experience": "6 years managing cloud kitchens in Indore",
+      "portfolioLinks": [
+        "https://chaipecharcha.in"
+      ],
+      "socialLinks": {
+        "linkedin": "aarav-itn"
+      },
+      "languages": [
+        "Hindi",
+        "English"
+      ],
+      "followingIds": [
+        "usr_rahul_1",
+        "usr_ananya_1"
+      ],
+      "connectedIds": [
+        "usr_rahul_1",
+        "usr_vikram_1"
+      ],
+      "blockedIds": [],
+      "referralCode": "ITNADMIN",
+      "freeChaiCredits": 2,
+      "walletDiscount": 0,
+      "walletCoins": 120,
+      "walletUpiId": "admin.wallet@chaipecharcha.in",
+      "walletHistory": [
+        {
+          "id": "wl_0",
+          "amount": 120,
+          "reason": "ITN Ops Opening Bonus",
+          "at": "2026-11-27T06:49:58.371Z"
+        }
+      ],
+      "createdAt": "2026-11-13T09:29:58.372Z",
+      "passwordHash": "7fb09027fb33d36e935c4862a3e0c252df01c6513eecdc712ad3c8e4afe0ec3b537119c0ebab8bfd89168f514a58462a39bafc70e44e4d399415b64f2a4f9a0b",
+      "salt": "f8e846a72746ec70ef1444a8f1139d31",
+      "phoneVerified": true,
+      "penaltyPoints": 0,
+      "codCancelCount": 0,
+      "codBlocked": false,
+      "prepaidOrdersSinceCodBlock": 0,
+      "isBlocked": false,
+      "isRestricted": false,
+      "seenStoryIds": []
+    },
+    {
+      "id": "usr_chef_1",
+      "fullName": "Mahesh Kaka",
+      "username": "maheshchef",
+      "email": "maheshchef@chaipecharcha.in",
+      "phone": "9826000002",
+      "role": "kitchen_manager",
+      "country": "India",
+      "preferredLanguage": "Hindi",
+      "location": "Bhawarkuan, Indore",
+      "bio": "Master Chaiwala & KDS Kitchen Lead crafting signature kulhad ginger cardamom chai since 2019.",
+      "education": "Culinary Craft & Hygiene Certification",
+      "professionalBackground": "Beverage & Tapri Kitchen Operations",
+      "skills": [
+        "KDS Ops",
+        "Recipe Standardization",
+        "Inventory Control"
+      ],
+      "interests": [
+        "Spices",
+        "Tea Blending"
+      ],
+      "experience": "8 years",
+      "portfolioLinks": [],
+      "socialLinks": {},
+      "languages": [
+        "Hindi"
+      ],
+      "followingIds": [],
+      "connectedIds": [],
+      "blockedIds": [],
+      "referralCode": "KAKACHAI",
+      "freeChaiCredits": 0,
+      "walletDiscount": 0,
+      "walletCoins": 40,
+      "walletUpiId": "maheshchef.wallet@chaipecharcha.in",
+      "walletHistory": [],
+      "createdAt": "2026-11-16T20:49:58.372Z",
+      "passwordHash": "31f1f5e9d5d91191727ed1e0fcb26ccbe6760dfea23f53606888101b4d1c462a0f648d333de77694d226434ff618603097c7f1f581462dee842d72e3a5c22082",
+      "salt": "b7644f0b64f3436b67f2c12dae2e86c0",
+      "phoneVerified": true,
+      "penaltyPoints": 0,
+      "codCancelCount": 0,
+      "codBlocked": false,
+      "prepaidOrdersSinceCodBlock": 0,
+      "isBlocked": false,
+      "isRestricted": false,
+      "seenStoryIds": []
+    },
+    {
+      "id": "usr_agent_1",
+      "fullName": "Priya Tiwari",
+      "username": "priya.agent",
+      "email": "priya.agent@chaipecharcha.in",
+      "phone": "9826000009",
+      "role": "support_agent",
+      "country": "India",
+      "preferredLanguage": "Hindi / English",
+      "location": "Vijay Nagar, Indore",
+      "bio": "Senior Customer Support Agent handling live night orders and customer care tickets.",
+      "education": "B.Com Honours",
+      "professionalBackground": "Customer Experience",
+      "skills": [
+        "Live Support",
+        "Order Resolution"
+      ],
+      "interests": [
+        "Hospitality"
+      ],
+      "experience": "3 years",
+      "portfolioLinks": [],
+      "socialLinks": {},
+      "languages": [
+        "Hindi",
+        "English"
+      ],
+      "followingIds": [],
+      "connectedIds": [],
+      "blockedIds": [],
+      "referralCode": "PRIYASUP",
+      "freeChaiCredits": 0,
+      "walletDiscount": 0,
+      "walletCoins": 20,
+      "walletUpiId": "priya.agent.wallet@chaipecharcha.in",
+      "walletHistory": [],
+      "createdAt": "2026-11-30T18:09:58.372Z",
+      "passwordHash": "4183b6458b77fa310d9f115a524c8855e9e1a30d4e8ad8456ee4d6b7ae2ff27dd7e43f23f0d3b82be814a22e54b7e23756f9884aef1b5a72ea2f28c42031afa2",
+      "salt": "b9952690f00b448f5d417c9e4a06cada",
+      "phoneVerified": true,
+      "penaltyPoints": 0,
+      "codCancelCount": 0,
+      "codBlocked": false,
+      "prepaidOrdersSinceCodBlock": 0,
+      "isBlocked": false,
+      "isRestricted": false,
+      "seenStoryIds": []
+    },
+    {
+      "id": "usr_rahul_1",
+      "fullName": "Rahul Sharma",
+      "username": "rahul",
+      "email": "rahul@chaipecharcha.in",
+      "phone": "9826011223",
+      "role": "customer",
+      "country": "India",
+      "preferredLanguage": "Hindi / English",
+      "location": "Bhawarkuan, Indore",
+      "bio": "Educator & EdTech founder building vernacular competitive exam prep modules over midnight kulhad chai.",
+      "education": "M.Sc. Physics, Holkar Science College",
+      "professionalBackground": "Education and Teaching",
+      "skills": [
+        "Curriculum Design",
+        "Hindi Pedagogy",
+        "Public Speaking",
+        "Mentoring"
+      ],
+      "interests": [
+        "Education and Teaching",
+        "Social Impact",
+        "Rural Literacy"
+      ],
+      "experience": "4 years teaching STEM in Indore",
+      "portfolioLinks": [
+        "https://rahulnotes.in"
+      ],
+      "socialLinks": {
+        "github": "rahul-indore"
+      },
+      "languages": [
+        "Hindi",
+        "English"
+      ],
+      "followingIds": [
+        "usr_ananya_1",
+        "usr_vikram_1"
+      ],
+      "connectedIds": [
+        "usr_ananya_1"
+      ],
+      "blockedIds": [],
+      "referralCode": "RAHUL40",
+      "freeChaiCredits": 1,
+      "walletDiscount": 40,
+      "walletCoins": 65,
+      "walletUpiId": "rahul.wallet@chaipecharcha.in",
+      "walletHistory": [
+        {
+          "id": "wl_1",
+          "amount": 40,
+          "reason": "2 Friends Referral Reward (2 Free Chais)",
+          "at": "2026-12-09T18:49:58.372Z"
+        },
+        {
+          "id": "wl_2",
+          "amount": 25,
+          "reason": "Cashback Bonus",
+          "at": "2026-12-10T19:49:58.372Z"
+        }
+      ],
+      "createdAt": "2026-11-23T19:29:58.372Z",
+      "passwordHash": "b413b0f3f2657ced881cdf86d04639614cd375cf9e87917554ef9960050ab6c74de111618fa5307f5ca70f1184c5685bc94c640ee22565c2eb4518af51d8e234",
+      "salt": "1529d05b48f8fda2a9fe78cd0706aa8c",
+      "phoneVerified": false,
+      "penaltyPoints": 0,
+      "codCancelCount": 0,
+      "codBlocked": false,
+      "prepaidOrdersSinceCodBlock": 0,
+      "isBlocked": false,
+      "isRestricted": false,
+      "seenStoryIds": []
+    },
+    {
+      "id": "usr_ananya_1",
+      "fullName": "Ananya Verma",
+      "username": "ananya",
+      "email": "ananya@chaipecharcha.in",
+      "phone": "9826022334",
+      "role": "customer",
+      "country": "India",
+      "preferredLanguage": "English / Hindi",
+      "location": "Vijay Nagar, Indore",
+      "bio": "Product Designer crafting clean mobile-first interfaces for grassroots Indian startups and social projects.",
+      "education": "B.Des Visual Communication",
+      "professionalBackground": "Creative Arts and Design",
+      "skills": [
+        "UI/UX Design",
+        "Figma Systems",
+        "Brand Identity",
+        "User Research"
+      ],
+      "interests": [
+        "Creative Arts and Design",
+        "Education and Teaching",
+        "Environmental Projects"
+      ],
+      "experience": "3.5 years product design",
+      "portfolioLinks": [
+        "https://ananyadesigns.example"
+      ],
+      "socialLinks": {
+        "behance": "ananya-v"
+      },
+      "languages": [
+        "English",
+        "Hindi"
+      ],
+      "followingIds": [
+        "usr_rahul_1"
+      ],
+      "connectedIds": [
+        "usr_rahul_1",
+        "usr_vikram_1"
+      ],
+      "blockedIds": [],
+      "referralCode": "ANANYA10",
+      "freeChaiCredits": 0,
+      "walletDiscount": 10,
+      "walletCoins": 10,
+      "walletUpiId": "ananya.wallet@chaipecharcha.in",
+      "walletHistory": [
+        {
+          "id": "wl_3",
+          "amount": 10,
+          "reason": "Referral Welcome Coin Bonus",
+          "at": "2026-12-09T18:49:58.372Z"
+        }
+      ],
+      "createdAt": "2026-11-27T06:49:58.372Z",
+      "passwordHash": "816f8d6987b4c140f532f73c7bfec15aa2e0475676d6a054a212a64bc4e4a68830abe0d8f817634c4644aac5ace898a2497e39dc2adb38ed2049bb4348ce14a2",
+      "salt": "e38e81325ee8dc6bd7a024d2dfc82f00",
+      "phoneVerified": false,
+      "penaltyPoints": 0,
+      "codCancelCount": 0,
+      "codBlocked": false,
+      "prepaidOrdersSinceCodBlock": 0,
+      "isBlocked": false,
+      "isRestricted": false,
+      "seenStoryIds": []
+    },
+    {
+      "id": "usr_vikram_1",
+      "fullName": "Vikram Patidar",
+      "username": "vikram",
+      "email": "vikram@chaipecharcha.in",
+      "phone": "9826033445",
+      "role": "customer",
+      "country": "India",
+      "preferredLanguage": "Hindi / English",
+      "location": "Palasia, Indore",
+      "bio": "Full-stack TypeScript engineer & Agritech hobbyist. Always down for a midnight Sarafa chai sprint.",
+      "education": "B.Tech CSE, SGSITS Indore",
+      "professionalBackground": "Technology and Software Development",
+      "skills": [
+        "TypeScript",
+        "React",
+        "Node.js",
+        "IoT Sensors",
+        "API Architecture"
+      ],
+      "interests": [
+        "Technology and Software Development",
+        "Agriculture",
+        "Artificial Intelligence and Machine Learning"
+      ],
+      "experience": "5 years software engineering",
+      "portfolioLinks": [
+        "https://github.com/vikram-sgsits"
+      ],
+      "socialLinks": {
+        "github": "vikram-sgsits"
+      },
+      "languages": [
+        "Hindi",
+        "English"
+      ],
+      "followingIds": [
+        "usr_ananya_1"
+      ],
+      "connectedIds": [
+        "usr_ananya_1"
+      ],
+      "blockedIds": [],
+      "referralCode": "VIKRAM50",
+      "freeChaiCredits": 0,
+      "walletDiscount": 0,
+      "walletCoins": 30,
+      "walletUpiId": "vikram.wallet@chaipecharcha.in",
+      "walletHistory": [
+        {
+          "id": "wl_4",
+          "amount": 30,
+          "reason": "Community Pitch Bonus",
+          "at": "2026-12-10T08:09:58.372Z"
+        }
+      ],
+      "createdAt": "2026-11-28T16:09:58.372Z",
+      "passwordHash": "122f8c1ef521a5ebc34cd042d930e6ee2b9eb4704cb32ac2b313973fe7d9711e51fa8e552866abc6f9d9acea390d119926e2d33652d9ff2541883dd6ef932499",
+      "salt": "de174d07eee6cb807fd9038990be27fc",
+      "phoneVerified": false,
+      "penaltyPoints": 0,
+      "codCancelCount": 0,
+      "codBlocked": false,
+      "prepaidOrdersSinceCodBlock": 0,
+      "isBlocked": false,
+      "isRestricted": false,
+      "seenStoryIds": []
+    },
+    {
+      "id": "usr_75835509",
+      "fullName": "Test User",
+      "username": "testu835613",
+      "email": "testu835613@chaipecharcha.in",
+      "phone": "9876543210",
+      "role": "customer",
+      "country": "India",
+      "preferredLanguage": "Hindi / English",
+      "location": "Indore, MP",
+      "bio": "Member at Chai Pe Charcha — Powered by ITN.",
+      "education": "",
+      "professionalBackground": "",
+      "skills": [],
+      "interests": [],
+      "experience": "",
+      "portfolioLinks": [],
+      "socialLinks": {},
+      "languages": [
+        "Hindi / English"
+      ],
+      "followingIds": [],
+      "connectedIds": [],
+      "blockedIds": [],
+      "referralCode": "TESTU816",
+      "freeChaiCredits": 0,
+      "walletDiscount": 0,
+      "walletCoins": -1,
+      "walletUpiId": "testu835613.wallet@chaipecharcha.in",
+      "walletHistory": [
+        {
+          "id": "wl_abfd4a",
+          "amount": -1,
+          "reason": "Suspicious/Fake Mobile Pattern Penalty (-1 Coin)",
+          "at": "2026-12-11T04:37:15.689Z"
+        }
+      ],
+      "phoneVerified": false,
+      "penaltyPoints": 1,
+      "codCancelCount": 0,
+      "codBlocked": false,
+      "prepaidOrdersSinceCodBlock": 0,
+      "isBlocked": false,
+      "isRestricted": false,
+      "seenStoryIds": [],
+      "whatsappVerifyCode": "227600",
+      "createdAt": "2026-12-11T04:37:15.689Z",
+      "passwordHash": "c780b914fc504938c03643ae88a80ec8bc49575bfe4f0ab04c14bed41b6da2c37c519b3a084ceb07771243f8424f1e6542a23a6bb37756360a63a0efd6db719e",
+      "salt": "9c6632bc41f968b4d9fcbdba371df32a"
+    },
+    {
+      "id": "usr_dbbb27e4",
+      "fullName": "Valid User",
+      "username": "validu835613",
+      "email": "validu835613@chaipecharcha.in",
+      "phone": "9826115613",
+      "role": "customer",
+      "country": "India",
+      "preferredLanguage": "Hindi / English",
+      "location": "Indore, MP",
+      "bio": "Member at Chai Pe Charcha — Powered by ITN.",
+      "education": "",
+      "professionalBackground": "",
+      "skills": [],
+      "interests": [],
+      "experience": "",
+      "portfolioLinks": [],
+      "socialLinks": {},
+      "languages": [
+        "Hindi / English"
+      ],
+      "followingIds": [],
+      "connectedIds": [],
+      "blockedIds": [],
+      "referralCode": "VALIDU39",
+      "freeChaiCredits": 0,
+      "walletDiscount": 0,
+      "walletCoins": 23,
+      "walletUpiId": "validu835613.wallet@chaipecharcha.in",
+      "walletHistory": [
+        {
+          "id": "wl_9f7bf4",
+          "amount": -16,
+          "reason": "10% COD Cancellation Penalty (ITN-2045)",
+          "at": "2026-12-11T04:37:15.787Z"
+        },
+        {
+          "id": "wl_6bde77",
+          "amount": -9,
+          "reason": "10% COD Cancellation Penalty (ITN-2044)",
+          "at": "2026-12-11T04:37:15.780Z"
+        },
+        {
+          "id": "wl_79d2b6",
+          "amount": -50,
+          "reason": "Redeemed on Order Checkout (Max 50 Cap)",
+          "at": "2026-12-11T04:37:15.774Z"
+        },
+        {
+          "id": "wl_0759f5",
+          "amount": 100,
+          "reason": "Test Cap",
+          "at": "2026-12-11T04:37:15.768Z"
+        },
+        {
+          "id": "wl_4dae59",
+          "amount": -1,
+          "reason": "Failed WhatsApp Verification Code (-1 Coin Penalty)",
+          "at": "2026-12-11T04:37:15.764Z"
+        },
+        {
+          "id": "wl_cc9523",
+          "amount": -1,
+          "reason": "Failed WhatsApp Verification Code (-1 Coin Penalty)",
+          "at": "2026-12-11T04:37:15.758Z"
+        }
+      ],
+      "phoneVerified": false,
+      "penaltyPoints": 4,
+      "codCancelCount": 2,
+      "codBlocked": true,
+      "prepaidOrdersSinceCodBlock": 0,
+      "isBlocked": false,
+      "isRestricted": false,
+      "seenStoryIds": [],
+      "whatsappVerifyCode": "682957",
+      "createdAt": "2026-12-11T04:37:15.750Z",
+      "passwordHash": "b084b37eed3572dd3ce021cf91a0161bba40c9bcc34e450e7984687de4e5f87761a7013598feaff686ed8726143648b2b6ef9cbd80e9683b2fbd30c050ddd39b",
+      "salt": "fa0ef59752680d58059179fa4cc90b19"
+    },
+    {
+      "id": "usr_58b74434",
+      "fullName": "Test User",
+      "username": "testu067767",
+      "email": "testu067767@chaipecharcha.in",
+      "phone": "9876543210",
+      "role": "customer",
+      "country": "India",
+      "preferredLanguage": "Hindi / English",
+      "location": "Indore, MP",
+      "bio": "Member at Chai Pe Charcha — Powered by ITN.",
+      "education": "",
+      "professionalBackground": "",
+      "skills": [],
+      "interests": [],
+      "experience": "",
+      "portfolioLinks": [],
+      "socialLinks": {},
+      "languages": [
+        "Hindi / English"
+      ],
+      "followingIds": [],
+      "connectedIds": [],
+      "blockedIds": [],
+      "referralCode": "TESTU043",
+      "freeChaiCredits": 0,
+      "walletDiscount": 0,
+      "walletCoins": -1,
+      "walletUpiId": "testu067767.wallet@chaipecharcha.in",
+      "walletHistory": [
+        {
+          "id": "wl_040cb5",
+          "amount": -1,
+          "reason": "Suspicious/Fake Mobile Pattern Penalty (-1 Coin)",
+          "at": "2026-12-11T04:41:07.850Z"
+        }
+      ],
+      "phoneVerified": false,
+      "penaltyPoints": 1,
+      "codCancelCount": 0,
+      "codBlocked": false,
+      "prepaidOrdersSinceCodBlock": 0,
+      "isBlocked": false,
+      "isRestricted": false,
+      "seenStoryIds": [],
+      "whatsappVerifyCode": "716108",
+      "createdAt": "2026-12-11T04:41:07.850Z",
+      "passwordHash": "5143b3262f9e07ac48b0d5b6e2c5781c5c98910dcc81b95e9ec87801e8e813cf8f178e6942a9a03e38fe093a719f97b4016537b1d75dc68cd17908361b867d12",
+      "salt": "b9de0d148a9cc79d4f43f7c3d56d3e42"
+    },
+    {
+      "id": "usr_9e97a4fc",
+      "fullName": "Valid User",
+      "username": "validu067767",
+      "email": "validu067767@chaipecharcha.in",
+      "phone": "9826127767",
+      "role": "customer",
+      "country": "India",
+      "preferredLanguage": "Hindi / English",
+      "location": "Indore, MP",
+      "bio": "Member at Chai Pe Charcha — Powered by ITN.",
+      "education": "",
+      "professionalBackground": "",
+      "skills": [],
+      "interests": [],
+      "experience": "",
+      "portfolioLinks": [],
+      "socialLinks": {},
+      "languages": [
+        "Hindi / English"
+      ],
+      "followingIds": [],
+      "connectedIds": [],
+      "blockedIds": [],
+      "referralCode": "VALIDU27",
+      "freeChaiCredits": 0,
+      "walletDiscount": 0,
+      "walletCoins": 27,
+      "walletUpiId": "validu067767.wallet@chaipecharcha.in",
+      "walletHistory": [
+        {
+          "id": "wl_4a3a84",
+          "amount": -20,
+          "reason": "10% COD Cancellation Penalty (ITN-2047)",
+          "at": "2026-12-11T04:41:07.941Z"
+        },
+        {
+          "id": "wl_edd709",
+          "amount": -12,
+          "reason": "10% COD Cancellation Penalty (ITN-2046)",
+          "at": "2026-12-11T04:41:07.935Z"
+        },
+        {
+          "id": "wl_bb8fbb",
+          "amount": -50,
+          "reason": "Redeemed on Order Checkout (Max 50 Cap)",
+          "at": "2026-12-11T04:41:07.928Z"
+        },
+        {
+          "id": "wl_685204",
+          "amount": 100,
+          "reason": "Test Cap",
+          "at": "2026-12-11T04:41:07.920Z"
+        },
+        {
+          "id": "wl_dcfedf",
+          "amount": 10,
+          "reason": "Signup & WhatsApp Mobile Verification Bonus (+10 Coins)",
+          "at": "2026-12-11T04:41:07.915Z"
+        },
+        {
+          "id": "wl_58bfcb",
+          "amount": -1,
+          "reason": "Failed WhatsApp Verification Code (-1 Coin Penalty)",
+          "at": "2026-12-11T04:41:07.909Z"
+        }
+      ],
+      "phoneVerified": true,
+      "penaltyPoints": 3,
+      "codCancelCount": 0,
+      "codBlocked": false,
+      "prepaidOrdersSinceCodBlock": 0,
+      "isBlocked": false,
+      "isRestricted": false,
+      "seenStoryIds": [],
+      "createdAt": "2026-12-11T04:41:07.901Z",
+      "passwordHash": "e88c594b715efbda51bd7bc119040c203bfaef71fbb104f3773356b4ef9ca471f606ccc1a78d8792567c27a118a939e4b7a51c20e948fa79c73916f17b2b0467",
+      "salt": "96f37f430676186d47201f48560d85cc"
+    }
+  ],
+  "storeSettings": {
+    "isKitchenOpen": true,
+    "isPaused": false,
+    "pauseReason": "",
+    "openTime": "22:00",
+    "closeTime": "04:00",
+    "minOrderSubtotal": 120,
+    "deliveryFee": 20,
+    "freeDeliveryAbove": 299,
+    "upiVpa": "indori.teanight@upi",
+    "upiPayeeName": "Chai Pe Charcha ITN",
+    "serviceAreas": [
+      "Vijay Nagar",
+      "Bhawarkuan",
+      "Sarafa",
+      "Palasia",
+      "LIG",
+      "Geeta Bhawan"
+    ],
+    "slots": [
+      "22:00 - 23:00",
+      "23:00 - 00:00",
+      "00:00 - 01:00",
+      "01:00 - 02:00",
+      "02:00 - 03:00",
+      "03:00 - 04:00"
+    ]
+  },
+  "festivalTheme": {
+    "presetKey": "default",
+    "name": "Indori Tapri 3D Classic",
+    "taglineBanner": "Hot Kulhad Chai & Late-Night Snacks across Indore (10 PM – 4 AM)",
+    "greetingText": "Sirf Charcha Nahi, Ab Kuch Karna Hai!",
+    "accentTone": "amber",
+    "surfaceMode": "warm-paper",
+    "buttonVariant": "tapri-3d",
+    "motifLabel": "Signature Copper & Clay"
+  },
+  "heroSlides": [
+    {
+      "id": "sld_1",
+      "title": "Midnight Kulhad Chai & Founders Combo",
+      "subtitle": "Steaming Malwa adrak chai + charcoal bun maska delivered across Indore from 10 PM to 4 AM.",
+      "badgeText": "Tonight Special · 10 PM – 4 AM",
+      "ctaLabel": "Order Tapri Combo",
+      "ctaRoute": "#menu-catalog",
+      "visualTheme": "charcha-combo",
+      "sortOrder": 1,
+      "active": true
+    },
+    {
+      "id": "sld_2",
+      "title": "Refer 2 Friends → Get 40 Wallet Coins (2 Free Chais!)",
+      "subtitle": "Share your unique referral link. Two friends joining unlocks 40 instant wallet coins.",
+      "badgeText": "Wallet & Rewards",
+      "ctaLabel": "Copy Referral Link",
+      "ctaRoute": "#refer-earn",
+      "visualTheme": "kulhad-chai",
+      "sortOrder": 2,
+      "active": true
+    },
+    {
+      "id": "sld_3",
+      "title": "Open Community & 300-Char Idea Arena",
+      "subtitle": "Talk openly with builders, pitch crisp ideas, upload snapshots, and form cross-skill teams.",
+      "badgeText": "Sirf Charcha Nahi, Ab Kuch Karna Hai!",
+      "ctaLabel": "Enter Charcha Hub",
+      "ctaRoute": "/community",
+      "visualTheme": "flask-chai",
+      "sortOrder": 3,
+      "active": true
+    }
+  ],
+  "musicLibrary": [
+    {
+      "id": "trk_bw_1",
+      "title": "Chaiyya Chaiyya Tapri Lo-Fi",
+      "artist": "Bollywood Midnight Mix",
+      "category": "Bollywood",
+      "synthNotes": [
+        392,
+        440,
+        493.88,
+        587.33,
+        493.88,
+        440
+      ],
+      "durationSec": 45,
+      "uploadedBy": "admin@chaipecharcha.in",
+      "createdAt": "2026-12-04T05:29:58.372Z"
+    },
+    {
+      "id": "trk_bw_2",
+      "title": "Ilahi Acoustic Unplugged",
+      "artist": "Bollywood Acoustic",
+      "category": "Bollywood",
+      "synthNotes": [
+        329.63,
+        392,
+        440,
+        523.25,
+        493.88,
+        392
+      ],
+      "durationSec": 45,
+      "uploadedBy": "admin@chaipecharcha.in",
+      "createdAt": "2026-12-04T22:09:58.372Z"
+    },
+    {
+      "id": "trk_hw_1",
+      "title": "Midnight City Synthwave",
+      "artist": "Hollywood Chill",
+      "category": "Hollywood",
+      "synthNotes": [
+        261.63,
+        329.63,
+        392,
+        523.25,
+        440,
+        349.23
+      ],
+      "durationSec": 45,
+      "uploadedBy": "admin@chaipecharcha.in",
+      "createdAt": "2026-12-05T14:49:58.372Z"
+    },
+    {
+      "id": "trk_hw_2",
+      "title": "Jingle Bell Tapri Lo-Fi",
+      "artist": "Holiday Acoustic",
+      "category": "Hollywood",
+      "synthNotes": [
+        659.25,
+        659.25,
+        659.25,
+        659.25,
+        783.99,
+        523.25,
+        587.33,
+        659.25
+      ],
+      "durationSec": 45,
+      "uploadedBy": "admin@chaipecharcha.in",
+      "createdAt": "2026-12-06T07:29:58.372Z"
+    }
+  ],
+  "integrations": {
+    "whatsappAlertsEnabled": true,
+    "autoAssignRider": true,
+    "kdsSoundAlarm": true,
+    "upiAutoConfirmWindowMins": 8,
+    "dailyRevenueTarget": 15000,
+    "gstRatePct": 5
+  },
+  "menuItems": [
+    {
+      "id": "item_chai_adrak",
+      "sku": "ITN-CHAI-01",
+      "name": "Indori Kulhad Adrak Chai",
+      "category": "Signature Chai",
+      "description": "Slow-brewed Assam CTC with freshly crushed Malwa ginger, green cardamom, and creamy buffalo milk in an earthy kulhad.",
+      "price": 35,
+      "foodCost": 11,
+      "prepTimeMins": 7,
+      "isVeg": true,
+      "isAvailable": true,
+      "isBestSeller": true,
+      "slotTags": [
+        "22:00 - 23:00",
+        "23:00 - 00:00",
+        "00:00 - 01:00",
+        "01:00 - 02:00",
+        "02:00 - 03:00",
+        "03:00 - 04:00"
+      ],
+      "stockQty": 112,
+      "visualKey": "kulhad-chai",
+      "variants": [
+        {
+          "name": "Single Kulhad (150ml)",
+          "priceDelta": 0
+        },
+        {
+          "name": "Double Kadak (250ml)",
+          "priceDelta": 20
+        },
+        {
+          "name": "Tapri Flask (500ml)",
+          "priceDelta": 75
+        }
+      ],
+      "addons": [
+        {
+          "name": "Extra Ginger Crush",
+          "price": 8
+        },
+        {
+          "name": "Saffron & Elaichi Boost",
+          "price": 15
+        },
+        {
+          "name": "Jaggery (Gud) Sweetener",
+          "price": 10
+        }
+      ]
+    },
+    {
+      "id": "item_chai_kesar",
+      "sku": "ITN-CHAI-02",
+      "name": "Sarafa Kesar Masala Flask",
+      "category": "Signature Chai",
+      "description": "Thermal study-session flask packed with saffron threads, nutmeg, cinnamon, and roasted cloves. Stays piping hot 90 minutes.",
+      "price": 129,
+      "foodCost": 42,
+      "prepTimeMins": 10,
+      "isVeg": true,
+      "isAvailable": true,
+      "isBestSeller": true,
+      "slotTags": [
+        "22:00 - 23:00",
+        "23:00 - 00:00",
+        "00:00 - 01:00",
+        "01:00 - 02:00",
+        "02:00 - 03:00"
+      ],
+      "stockQty": 54,
+      "visualKey": "flask-chai",
+      "variants": [
+        {
+          "name": "4 Cups Flask (500ml)",
+          "priceDelta": 0
+        },
+        {
+          "name": "8 Cups Squad Flask (1L)",
+          "priceDelta": 100
+        }
+      ],
+      "addons": [
+        {
+          "name": "4 Extra Clay Kulhads",
+          "price": 20
+        },
+        {
+          "name": "Sugar-Free Sachets Pack",
+          "price": 10
+        }
+      ]
+    },
+    {
+      "id": "item_bun_maska",
+      "sku": "ITN-SNK-01",
+      "name": "Charcoal Roasted Bun Maska",
+      "category": "Tapri Snacks",
+      "description": "Pillow-soft sweet milk bun toasted crisp with Amul butter, cardamom dust, and optional spicy mint chutney.",
+      "price": 55,
+      "foodCost": 19,
+      "prepTimeMins": 6,
+      "isVeg": true,
+      "isAvailable": true,
+      "isBestSeller": true,
+      "slotTags": [
+        "22:00 - 23:00",
+        "23:00 - 00:00",
+        "00:00 - 01:00",
+        "01:00 - 02:00",
+        "02:00 - 03:00",
+        "03:00 - 04:00"
+      ],
+      "stockQty": 75,
+      "visualKey": "bun-maska",
+      "variants": [
+        {
+          "name": "Classic Butter & Sugar",
+          "priceDelta": 0
+        },
+        {
+          "name": "Cheese & Chilli Flakes",
+          "priceDelta": 25
+        }
+      ],
+      "addons": [
+        {
+          "name": "Extra Amul Butter Slab",
+          "price": 15
+        },
+        {
+          "name": "Jam Swirl",
+          "price": 12
+        }
+      ]
+    },
+    {
+      "id": "item_indori_poha",
+      "sku": "ITN-SNK-02",
+      "name": "Midnight Indori Poha & Jeeravan",
+      "category": "Indori Classics",
+      "description": "Steamed fluffy poha finished with authentic Indori jeeravan masala, crisp Ratlami sev, pomegranate, and lemon.",
+      "price": 69,
+      "foodCost": 22,
+      "prepTimeMins": 8,
+      "isVeg": true,
+      "isAvailable": true,
+      "isBestSeller": false,
+      "slotTags": [
+        "22:00 - 23:00",
+        "23:00 - 00:00",
+        "02:00 - 03:00",
+        "03:00 - 04:00"
+      ],
+      "stockQty": 62,
+      "visualKey": "indori-poha",
+      "variants": [
+        {
+          "name": "Regular Bowl",
+          "priceDelta": 0
+        },
+        {
+          "name": "Usal + Sev Loaded",
+          "priceDelta": 30
+        }
+      ],
+      "addons": [
+        {
+          "name": "Extra Ratlami Sev Cup",
+          "price": 15
+        },
+        {
+          "name": "Crispy Jalebi (2 pcs)",
+          "price": 35
+        }
+      ]
+    },
+    {
+      "id": "item_maggi_tapri",
+      "sku": "ITN-SNK-03",
+      "name": "Bhawarkuan Hostel Tadka Maggi",
+      "category": "Late-Night Bowls",
+      "description": "Double-masala soupy noodles tossed with butter, green peas, charred onions, and extra chilli garlic tadka.",
+      "price": 79,
+      "foodCost": 26,
+      "prepTimeMins": 9,
+      "isVeg": true,
+      "isAvailable": true,
+      "isBestSeller": true,
+      "slotTags": [
+        "23:00 - 00:00",
+        "00:00 - 01:00",
+        "01:00 - 02:00",
+        "02:00 - 03:00",
+        "03:00 - 04:00"
+      ],
+      "stockQty": 88,
+      "visualKey": "tadka-maggi",
+      "variants": [
+        {
+          "name": "Classic Veg Tadka",
+          "priceDelta": 0
+        },
+        {
+          "name": "Molten Cheese Burst",
+          "priceDelta": 30
+        }
+      ],
+      "addons": [
+        {
+          "name": "Roasted Garlic Tadka",
+          "price": 15
+        },
+        {
+          "name": "Extra Cheese Slice",
+          "price": 20
+        }
+      ]
+    },
+    {
+      "id": "item_combo_charcha",
+      "sku": "ITN-CMB-01",
+      "name": "Charcha Founders Combo (2 Chai + 2 Bun Maska)",
+      "category": "Squad Combos",
+      "description": "Built for late-night whiteboarding sessions: 2 double kadak kulhad chais paired with 2 roasted bun maskas.",
+      "price": 165,
+      "foodCost": 58,
+      "prepTimeMins": 11,
+      "isVeg": true,
+      "isAvailable": true,
+      "isBestSeller": true,
+      "slotTags": [
+        "22:00 - 23:00",
+        "23:00 - 00:00",
+        "00:00 - 01:00",
+        "01:00 - 02:00",
+        "02:00 - 03:00",
+        "03:00 - 04:00"
+      ],
+      "stockQty": 45,
+      "visualKey": "charcha-combo",
+      "variants": [
+        {
+          "name": "2 Adrak Chai + 2 Classic Bun",
+          "priceDelta": 0
+        },
+        {
+          "name": "Upgrade to Kesar Chai",
+          "priceDelta": 35
+        }
+      ],
+      "addons": [
+        {
+          "name": "Add 2 Punjabi Samosas",
+          "price": 50
+        }
+      ]
+    },
+    {
+      "id": "item_samosa_chutney",
+      "sku": "ITN-SNK-04",
+      "name": "Crispy Hing Samosa Duo",
+      "category": "Tapri Snacks",
+      "description": "Flaky golden crust stuffed with spiced Malwa potatoes, roasted coriander seeds, and tamarind-mint chutneys.",
+      "price": 49,
+      "foodCost": 15,
+      "prepTimeMins": 7,
+      "isVeg": true,
+      "isAvailable": true,
+      "isBestSeller": false,
+      "slotTags": [
+        "22:00 - 23:00",
+        "23:00 - 00:00",
+        "00:00 - 01:00",
+        "01:00 - 02:00"
+      ],
+      "stockQty": 90,
+      "visualKey": "samosa-duo",
+      "variants": [
+        {
+          "name": "2 Pieces Plate",
+          "priceDelta": 0
+        },
+        {
+          "name": "4 Pieces Squad Box",
+          "priceDelta": 45
+        }
+      ],
+      "addons": [
+        {
+          "name": "Dahi Sev Topping",
+          "price": 20
+        }
+      ]
+    },
+    {
+      "id": "item_cold_coffee",
+      "sku": "ITN-BEV-03",
+      "name": "Midnight Hazelnut Cold Brew",
+      "category": "Cold Brews",
+      "description": "Velvety thick cold coffee blended with dark cocoa and toasted hazelnut for all-night coding sprints.",
+      "price": 115,
+      "foodCost": 34,
+      "prepTimeMins": 6,
+      "isVeg": true,
+      "isAvailable": true,
+      "isBestSeller": false,
+      "slotTags": [
+        "22:00 - 23:00",
+        "23:00 - 00:00",
+        "00:00 - 01:00",
+        "01:00 - 02:00",
+        "02:00 - 03:00"
+      ],
+      "stockQty": 40,
+      "visualKey": "cold-coffee",
+      "variants": [
+        {
+          "name": "300ml Glass Bottle",
+          "priceDelta": 0
+        },
+        {
+          "name": "Extra Espresso Shot",
+          "priceDelta": 30
+        }
+      ],
+      "addons": [
+        {
+          "name": "Vanilla Ice Cream Scoop",
+          "price": 25
+        }
+      ]
+    }
+  ],
+  "ingredients": [
+    {
+      "id": "ing_milk",
+      "name": "Full Cream Buffalo Milk",
+      "unit": "L",
+      "stockQty": 44.64,
+      "reorderLevel": 15,
+      "costPerUnit": 64,
+      "supplierId": "sup_1"
+    },
+    {
+      "id": "ing_tea",
+      "name": "Assam CTC Premium Leaf",
+      "unit": "kg",
+      "stockQty": 13.66,
+      "reorderLevel": 4,
+      "costPerUnit": 380,
+      "supplierId": "sup_2"
+    },
+    {
+      "id": "ing_ginger",
+      "name": "Fresh Malwa Ginger",
+      "unit": "kg",
+      "stockQty": 6.22,
+      "reorderLevel": 2,
+      "costPerUnit": 120,
+      "supplierId": "sup_2"
+    },
+    {
+      "id": "ing_kulhad",
+      "name": "Baked Clay Kulhads (150ml)",
+      "unit": "pcs",
+      "stockQty": 392,
+      "reorderLevel": 100,
+      "costPerUnit": 3.5,
+      "supplierId": "sup_3"
+    },
+    {
+      "id": "ing_bun",
+      "name": "Sweet Milk Buns",
+      "unit": "pcs",
+      "stockQty": 84,
+      "reorderLevel": 25,
+      "costPerUnit": 12,
+      "supplierId": "sup_1"
+    },
+    {
+      "id": "ing_butter",
+      "name": "Salted Table Butter",
+      "unit": "kg",
+      "stockQty": 5.2,
+      "reorderLevel": 1.5,
+      "costPerUnit": 520,
+      "supplierId": "sup_1"
+    },
+    {
+      "id": "ing_poha",
+      "name": "Indori Thick Poha",
+      "unit": "kg",
+      "stockQty": 18,
+      "reorderLevel": 5,
+      "costPerUnit": 58,
+      "supplierId": "sup_2"
+    }
+  ],
+  "recipes": [
+    {
+      "menuItemId": "item_chai_adrak",
+      "items": [
+        {
+          "ingredientId": "ing_milk",
+          "qtyUsed": 0.12
+        },
+        {
+          "ingredientId": "ing_tea",
+          "qtyUsed": 0.012
+        },
+        {
+          "ingredientId": "ing_ginger",
+          "qtyUsed": 0.01
+        },
+        {
+          "ingredientId": "ing_kulhad",
+          "qtyUsed": 1
+        }
+      ]
+    },
+    {
+      "menuItemId": "item_bun_maska",
+      "items": [
+        {
+          "ingredientId": "ing_bun",
+          "qtyUsed": 1
+        },
+        {
+          "ingredientId": "ing_butter",
+          "qtyUsed": 0.025
+        }
+      ]
+    },
+    {
+      "menuItemId": "item_indori_poha",
+      "items": [
+        {
+          "ingredientId": "ing_poha",
+          "qtyUsed": 0.18
+        }
+      ]
+    }
+  ],
+  "suppliers": [
+    {
+      "id": "sup_1",
+      "name": "Malwa Dairy & Farm Collective",
+      "contactPerson": "Suresh Patidar",
+      "phone": "9826111222",
+      "category": "Milk & Butter",
+      "paymentTerms": "Weekly Net 7",
+      "outstandingAmount": 4200
+    },
+    {
+      "id": "sup_2",
+      "name": "Assam Gold Leaf Traders Indore",
+      "contactPerson": "Karan Agrawal",
+      "phone": "9826222333",
+      "category": "Tea & Spices",
+      "paymentTerms": "Net 15",
+      "outstandingAmount": 1850
+    },
+    {
+      "id": "sup_3",
+      "name": "Kumhar Pottery & Kulhad Guild",
+      "contactPerson": "Ramesh Prajapat",
+      "phone": "9826333444",
+      "category": "Clay Kulhads & Packaging",
+      "paymentTerms": "On Delivery",
+      "outstandingAmount": 0
+    }
+  ],
+  "orders": [
+    {
+      "id": "ord_f883c767",
+      "orderNumber": "ITN-2049",
+      "userId": "usr_9e97a4fc",
+      "customerName": "Valid User",
+      "customerEmail": "validu067767@chaipecharcha.in",
+      "customerPhone": "9826127767",
+      "area": "Vijay Nagar",
+      "address": "123 Scheme 54",
+      "items": [
+        {
+          "menuItemId": "item_chai_adrak",
+          "sku": "ITN-CHAI-01",
+          "name": "Indori Kulhad Adrak Chai",
+          "addonNames": [],
+          "qty": 5,
+          "unitPrice": 35,
+          "lineTotal": 175
+        }
+      ],
+      "subtotal": 175,
+      "discountAmount": 0,
+      "couponDiscount": 0,
+      "walletCoinsUsed": 0,
+      "walletPenaltyApplied": 0,
+      "cashbackEarned": 0,
+      "deliveryFee": 20,
+      "tipAmount": 0,
+      "totalAmount": 195,
+      "paymentMethod": "UPI",
+      "utrNumber": "UTR9988776622",
+      "paymentStatus": "Pending",
+      "status": "New",
+      "deliveryStage": "Unassigned",
+      "etaMins": 25,
+      "prepExtraMins": 0,
+      "createdAt": "2026-12-11T04:41:07.954Z",
+      "updatedAt": "2026-12-11T04:41:07.954Z",
+      "statusHistory": [
+        {
+          "status": "New",
+          "at": "2026-12-11T04:41:07.954Z",
+          "note": "Immediate night dispatch"
+        }
+      ]
+    },
+    {
+      "id": "ord_65d91cf9",
+      "orderNumber": "ITN-2048",
+      "userId": "usr_9e97a4fc",
+      "customerName": "Valid User",
+      "customerEmail": "validu067767@chaipecharcha.in",
+      "customerPhone": "9826127767",
+      "area": "Vijay Nagar",
+      "address": "123 Scheme 54",
+      "items": [
+        {
+          "menuItemId": "item_chai_adrak",
+          "sku": "ITN-CHAI-01",
+          "name": "Indori Kulhad Adrak Chai",
+          "addonNames": [],
+          "qty": 5,
+          "unitPrice": 35,
+          "lineTotal": 175
+        }
+      ],
+      "subtotal": 175,
+      "discountAmount": 0,
+      "couponDiscount": 0,
+      "walletCoinsUsed": 0,
+      "walletPenaltyApplied": 0,
+      "cashbackEarned": 0,
+      "deliveryFee": 20,
+      "tipAmount": 0,
+      "totalAmount": 195,
+      "paymentMethod": "UPI",
+      "utrNumber": "UTR9988776611",
+      "paymentStatus": "Pending",
+      "status": "New",
+      "deliveryStage": "Unassigned",
+      "etaMins": 25,
+      "prepExtraMins": 0,
+      "createdAt": "2026-12-11T04:41:07.951Z",
+      "updatedAt": "2026-12-11T04:41:07.951Z",
+      "statusHistory": [
+        {
+          "status": "New",
+          "at": "2026-12-11T04:41:07.951Z",
+          "note": "Immediate night dispatch"
+        }
+      ]
+    },
+    {
+      "id": "ord_44c85304",
+      "orderNumber": "ITN-2047",
+      "userId": "usr_9e97a4fc",
+      "customerName": "Valid User",
+      "customerEmail": "validu067767@chaipecharcha.in",
+      "customerPhone": "9826127767",
+      "area": "Vijay Nagar",
+      "address": "123 Scheme 54",
+      "items": [
+        {
+          "menuItemId": "item_chai_adrak",
+          "sku": "ITN-CHAI-01",
+          "name": "Indori Kulhad Adrak Chai",
+          "addonNames": [],
+          "qty": 5,
+          "unitPrice": 35,
+          "lineTotal": 175
+        }
+      ],
+      "subtotal": 175,
+      "discountAmount": 0,
+      "couponDiscount": 0,
+      "walletCoinsUsed": 0,
+      "walletPenaltyApplied": 0,
+      "cashbackEarned": 0,
+      "deliveryFee": 20,
+      "tipAmount": 0,
+      "totalAmount": 195,
+      "paymentMethod": "COD",
+      "paymentStatus": "COD_Due",
+      "status": "Cancelled",
+      "deliveryStage": "Unassigned",
+      "etaMins": 25,
+      "prepExtraMins": 0,
+      "createdAt": "2026-12-11T04:41:07.938Z",
+      "updatedAt": "2026-12-11T04:41:07.941Z",
+      "statusHistory": [
+        {
+          "status": "New",
+          "at": "2026-12-11T04:41:07.938Z",
+          "note": "Immediate night dispatch"
+        },
+        {
+          "status": "Cancelled",
+          "at": "2026-12-11T04:41:07.941Z",
+          "note": "COD 2 (10% COD Penalty: -₹20)"
+        }
+      ],
+      "cancelReason": "COD 2"
+    },
+    {
+      "id": "ord_a257d8c4",
+      "orderNumber": "ITN-2046",
+      "userId": "usr_9e97a4fc",
+      "customerName": "Valid User",
+      "customerEmail": "validu067767@chaipecharcha.in",
+      "customerPhone": "9826127767",
+      "area": "Vijay Nagar",
+      "address": "123 Scheme 54",
+      "items": [
+        {
+          "menuItemId": "item_chai_adrak",
+          "sku": "ITN-CHAI-01",
+          "name": "Indori Kulhad Adrak Chai",
+          "addonNames": [],
+          "qty": 5,
+          "unitPrice": 35,
+          "lineTotal": 175
+        }
+      ],
+      "subtotal": 175,
+      "discountAmount": 75,
+      "couponDiscount": 25,
+      "walletCoinsUsed": 50,
+      "walletPenaltyApplied": 0,
+      "cashbackEarned": 0,
+      "couponCode": "TESTVERIFY50",
+      "deliveryFee": 20,
+      "tipAmount": 0,
+      "totalAmount": 120,
+      "paymentMethod": "COD",
+      "paymentStatus": "COD_Due",
+      "status": "Cancelled",
+      "deliveryStage": "Unassigned",
+      "etaMins": 25,
+      "prepExtraMins": 0,
+      "createdAt": "2026-12-11T04:41:07.928Z",
+      "updatedAt": "2026-12-11T04:41:07.935Z",
+      "statusHistory": [
+        {
+          "status": "New",
+          "at": "2026-12-11T04:41:07.928Z",
+          "note": "Immediate night dispatch"
+        },
+        {
+          "status": "Cancelled",
+          "at": "2026-12-11T04:41:07.935Z",
+          "note": "COD 1 (10% COD Penalty: -₹12)"
+        }
+      ],
+      "cancelReason": "COD 1"
+    },
+    {
+      "id": "ord_2dbb1be6",
+      "orderNumber": "ITN-2045",
+      "userId": "usr_dbbb27e4",
+      "customerName": "Valid User",
+      "customerEmail": "validu835613@chaipecharcha.in",
+      "customerPhone": "9826115613",
+      "area": "Vijay Nagar",
+      "address": "123 Scheme 54",
+      "items": [
+        {
+          "menuItemId": "item_chai_adrak",
+          "sku": "ITN-CHAI-01",
+          "name": "Indori Kulhad Adrak Chai",
+          "addonNames": [],
+          "qty": 4,
+          "unitPrice": 35,
+          "lineTotal": 140
+        }
+      ],
+      "subtotal": 140,
+      "discountAmount": 0,
+      "couponDiscount": 0,
+      "walletCoinsUsed": 0,
+      "walletPenaltyApplied": 0,
+      "cashbackEarned": 0,
+      "deliveryFee": 20,
+      "tipAmount": 0,
+      "totalAmount": 160,
+      "paymentMethod": "COD",
+      "paymentStatus": "COD_Due",
+      "status": "Cancelled",
+      "deliveryStage": "Unassigned",
+      "etaMins": 25,
+      "prepExtraMins": 0,
+      "createdAt": "2026-12-11T04:37:15.784Z",
+      "updatedAt": "2026-12-11T04:37:15.787Z",
+      "statusHistory": [
+        {
+          "status": "New",
+          "at": "2026-12-11T04:37:15.784Z",
+          "note": "Immediate night dispatch"
+        },
+        {
+          "status": "Cancelled",
+          "at": "2026-12-11T04:37:15.787Z",
+          "note": "Second COD cancel (10% COD Penalty: -₹16)"
+        }
+      ],
+      "cancelReason": "Second COD cancel"
+    },
+    {
+      "id": "ord_ba9dda17",
+      "orderNumber": "ITN-2044",
+      "userId": "usr_dbbb27e4",
+      "customerName": "Valid User",
+      "customerEmail": "validu835613@chaipecharcha.in",
+      "customerPhone": "9826115613",
+      "area": "Vijay Nagar",
+      "address": "123 Scheme 54",
+      "items": [
+        {
+          "menuItemId": "item_chai_adrak",
+          "sku": "ITN-CHAI-01",
+          "name": "Indori Kulhad Adrak Chai",
+          "addonNames": [],
+          "qty": 4,
+          "unitPrice": 35,
+          "lineTotal": 140
+        }
+      ],
+      "subtotal": 140,
+      "discountAmount": 75,
+      "couponDiscount": 25,
+      "walletCoinsUsed": 50,
+      "walletPenaltyApplied": 0,
+      "cashbackEarned": 0,
+      "couponCode": "TESTVERIFY50",
+      "deliveryFee": 20,
+      "tipAmount": 0,
+      "totalAmount": 85,
+      "paymentMethod": "COD",
+      "paymentStatus": "COD_Due",
+      "status": "Cancelled",
+      "deliveryStage": "Unassigned",
+      "etaMins": 25,
+      "prepExtraMins": 0,
+      "createdAt": "2026-12-11T04:37:15.775Z",
+      "updatedAt": "2026-12-11T04:37:15.780Z",
+      "statusHistory": [
+        {
+          "status": "New",
+          "at": "2026-12-11T04:37:15.775Z",
+          "note": "Immediate night dispatch"
+        },
+        {
+          "status": "Cancelled",
+          "at": "2026-12-11T04:37:15.780Z",
+          "note": "Testing COD penalty (10% COD Penalty: -₹9)"
+        }
+      ],
+      "cancelReason": "Testing COD penalty"
+    },
+    {
+      "id": "ord_live_1",
+      "orderNumber": "ITN-2041",
+      "userId": "usr_rahul_1",
+      "customerName": "Rahul Sharma",
+      "customerEmail": "rahul@chaipecharcha.in",
+      "customerPhone": "9826011223",
+      "area": "Bhawarkuan",
+      "address": "Hostel Block B-204, Near Vishnupuri iBus Stop",
+      "landmark": "Opposite Holkar Science Gate",
+      "items": [
+        {
+          "menuItemId": "item_combo_charcha",
+          "sku": "ITN-CMB-01",
+          "name": "Charcha Founders Combo (2 Chai + 2 Bun Maska)",
+          "variantName": "2 Adrak Chai + 2 Classic Bun",
+          "addonNames": [
+            "Add 2 Punjabi Samosas"
+          ],
+          "qty": 1,
+          "unitPrice": 215,
+          "lineTotal": 215
+        }
+      ],
+      "subtotal": 215,
+      "discountAmount": 20,
+      "couponCode": "NIGHT20",
+      "deliveryFee": 20,
+      "tipAmount": 10,
+      "totalAmount": 225,
+      "paymentMethod": "UPI",
+      "utrNumber": "434890128734",
+      "paymentStatus": "Pending",
+      "status": "New",
+      "deliveryStage": "Unassigned",
+      "etaMins": 24,
+      "prepExtraMins": 0,
+      "createdAt": "2026-12-11T04:05:58.372Z",
+      "updatedAt": "2026-12-11T04:05:58.372Z",
+      "statusHistory": [
+        {
+          "status": "New",
+          "at": "2026-12-11T04:05:58.372Z",
+          "note": "Order placed via Storefront UPI"
+        }
+      ]
+    },
+    {
+      "id": "ord_live_2",
+      "orderNumber": "ITN-2040",
+      "userId": "usr_ananya_1",
+      "customerName": "Ananya Verma",
+      "customerEmail": "ananya@chaipecharcha.in",
+      "customerPhone": "9826022334",
+      "area": "Vijay Nagar",
+      "address": "Flat 402, Brilliant Sapphire Residency, Scheme 54",
+      "landmark": "Near Meghdoot Garden",
+      "items": [
+        {
+          "menuItemId": "item_chai_kesar",
+          "sku": "ITN-CHAI-02",
+          "name": "Sarafa Kesar Masala Flask",
+          "variantName": "4 Cups Flask (500ml)",
+          "addonNames": [
+            "4 Extra Clay Kulhads"
+          ],
+          "qty": 1,
+          "unitPrice": 149,
+          "lineTotal": 149
+        },
+        {
+          "menuItemId": "item_bun_maska",
+          "sku": "ITN-SNK-01",
+          "name": "Charcoal Roasted Bun Maska",
+          "variantName": "Classic Butter & Sugar",
+          "addonNames": [],
+          "qty": 1,
+          "unitPrice": 55,
+          "lineTotal": 55
+        }
+      ],
+      "subtotal": 204,
+      "discountAmount": 0,
+      "deliveryFee": 20,
+      "tipAmount": 20,
+      "totalAmount": 244,
+      "paymentMethod": "UPI",
+      "utrNumber": "434890099112",
+      "paymentStatus": "Verified",
+      "status": "Preparing",
+      "deliveryStage": "Unassigned",
+      "etaMins": 16,
+      "prepExtraMins": 0,
+      "createdAt": "2026-12-11T03:57:58.372Z",
+      "updatedAt": "2026-12-11T04:02:58.372Z",
+      "statusHistory": [
+        {
+          "status": "New",
+          "at": "2026-12-11T03:57:58.372Z"
+        },
+        {
+          "status": "Accepted",
+          "at": "2026-12-11T03:59:58.372Z",
+          "note": "UPI UTR verified by Ops"
+        },
+        {
+          "status": "Preparing",
+          "at": "2026-12-11T04:02:58.372Z",
+          "note": "Brewing flask in kitchen"
+        }
+      ]
+    },
+    {
+      "id": "ord_live_3",
+      "orderNumber": "ITN-2039",
+      "userId": "usr_vikram_1",
+      "customerName": "Vikram Patidar",
+      "customerEmail": "vikram@chaipecharcha.in",
+      "customerPhone": "9826033445",
+      "area": "Palasia",
+      "address": "301, Saket Studio Workspace, Old Palasia",
+      "landmark": "Above 56 Dukaan Lane",
+      "items": [
+        {
+          "menuItemId": "item_maggi_tapri",
+          "sku": "ITN-SNK-03",
+          "name": "Bhawarkuan Hostel Tadka Maggi",
+          "variantName": "Molten Cheese Burst",
+          "addonNames": [],
+          "qty": 2,
+          "unitPrice": 109,
+          "lineTotal": 218
+        },
+        {
+          "menuItemId": "item_chai_adrak",
+          "sku": "ITN-CHAI-01",
+          "name": "Indori Kulhad Adrak Chai",
+          "variantName": "Double Kadak (250ml)",
+          "addonNames": [],
+          "qty": 2,
+          "unitPrice": 55,
+          "lineTotal": 110
+        }
+      ],
+      "subtotal": 328,
+      "discountAmount": 0,
+      "deliveryFee": 0,
+      "tipAmount": 10,
+      "totalAmount": 338,
+      "paymentMethod": "COD",
+      "paymentStatus": "COD_Due",
+      "status": "Out for Delivery",
+      "deliveryStage": "PickedUp",
+      "deliveryPartnerId": "dp_1",
+      "deliveryPartnerName": "Deepak Solanki",
+      "etaMins": 9,
+      "prepExtraMins": 0,
+      "createdAt": "2026-12-11T03:45:58.372Z",
+      "updatedAt": "2026-12-11T04:04:58.372Z",
+      "statusHistory": [
+        {
+          "status": "New",
+          "at": "2026-12-11T03:45:58.372Z"
+        },
+        {
+          "status": "Preparing",
+          "at": "2026-12-11T03:51:58.372Z"
+        },
+        {
+          "status": "Ready",
+          "at": "2026-12-11T04:00:58.372Z"
+        },
+        {
+          "status": "Out for Delivery",
+          "at": "2026-12-11T04:04:58.372Z",
+          "note": "Picked up by Deepak Solanki"
+        }
+      ]
+    },
+    {
+      "id": "ord_past_1",
+      "orderNumber": "ITN-2034",
+      "userId": "usr_rahul_1",
+      "customerName": "Rahul Sharma",
+      "customerEmail": "rahul@chaipecharcha.in",
+      "customerPhone": "9826011223",
+      "area": "Bhawarkuan",
+      "address": "Hostel Block B-204, Near Vishnupuri iBus Stop",
+      "items": [
+        {
+          "menuItemId": "item_indori_poha",
+          "sku": "ITN-SNK-02",
+          "name": "Midnight Indori Poha & Jeeravan",
+          "variantName": "Usal + Sev Loaded",
+          "addonNames": [
+            "Crispy Jalebi (2 pcs)"
+          ],
+          "qty": 2,
+          "unitPrice": 134,
+          "lineTotal": 268
+        }
+      ],
+      "subtotal": 268,
+      "discountAmount": 40,
+      "couponCode": "CHAI40",
+      "deliveryFee": 20,
+      "tipAmount": 0,
+      "totalAmount": 248,
+      "paymentMethod": "UPI",
+      "utrNumber": "434887654321",
+      "paymentStatus": "Verified",
+      "status": "Delivered",
+      "deliveryStage": "Delivered",
+      "deliveryPartnerId": "dp_2",
+      "deliveryPartnerName": "Arjun Chouhan",
+      "etaMins": 0,
+      "prepExtraMins": 0,
+      "createdAt": "2026-12-10T04:09:58.372Z",
+      "updatedAt": "2026-12-10T04:37:58.372Z",
+      "statusHistory": [
+        {
+          "status": "New",
+          "at": "2026-12-10T04:09:58.372Z"
+        },
+        {
+          "status": "Delivered",
+          "at": "2026-12-10T04:37:58.372Z",
+          "note": "Delivered hot in 28 mins"
+        }
+      ]
+    }
+  ],
+  "deliveryPartners": [
+    {
+      "id": "dp_1",
+      "name": "Deepak Solanki",
+      "phone": "9981001122",
+      "upiId": "deepak.solanki@okicici",
+      "vehicleNumber": "MP09-QR-4412",
+      "zone": "Vijay Nagar / LIG",
+      "isOnline": true,
+      "activeOrderIds": [
+        "ord_live_3"
+      ],
+      "totalDeliveries": 142,
+      "totalEarnings": 14850,
+      "codCashHeld": 340,
+      "codUpiCollected": 190,
+      "rating": 4.9,
+      "joinedAt": "2026-11-20T08:09:58.372Z"
+    },
+    {
+      "id": "dp_2",
+      "name": "Arjun Chouhan",
+      "phone": "9981003344",
+      "upiId": "arjun.chouhan@okaxis",
+      "vehicleNumber": "MP09-AB-7820",
+      "zone": "Bhawarkuan / Geeta Bhawan",
+      "isOnline": true,
+      "activeOrderIds": [],
+      "totalDeliveries": 98,
+      "totalEarnings": 10240,
+      "codCashHeld": 210,
+      "codUpiCollected": 0,
+      "rating": 4.8,
+      "joinedAt": "2026-11-25T21:29:58.372Z"
+    },
+    {
+      "id": "dp_3",
+      "name": "Sohail Khan",
+      "phone": "9981005566",
+      "upiId": "sohail.khan@ybl",
+      "vehicleNumber": "MP09-MN-1904",
+      "zone": "Sarafa / Palasia",
+      "isOnline": false,
+      "activeOrderIds": [],
+      "totalDeliveries": 76,
+      "totalEarnings": 7920,
+      "codCashHeld": 0,
+      "codUpiCollected": 0,
+      "rating": 4.7,
+      "joinedAt": "2026-11-28T16:09:58.372Z"
+    }
+  ],
+  "deliveryNotices": [
+    {
+      "id": "dn_1",
+      "title": "Bhawarkuan Rain Surge Bonus",
+      "message": "Extra ₹15 per delivered flask order in Bhawarkuan & Geeta Bhawan between 12:00 AM and 3:00 AM.",
+      "priority": "urgent",
+      "createdAt": "2026-12-11T01:09:58.372Z",
+      "createdBy": "Aarav Joshi (Ops)"
+    },
+    {
+      "id": "dn_2",
+      "title": "Thermal Bag Seal Reminder",
+      "message": "Always verify clay kulhad sleeve bubble-wrap before tapping Picked Up on KDS dispatch.",
+      "priority": "normal",
+      "createdAt": "2026-12-10T16:09:58.372Z",
+      "createdBy": "Mahesh Kaka (Kitchen)"
+    }
+  ],
+  "coupons": [
+    {
+      "id": "cpn_1",
+      "code": "NIGHT20",
+      "title": "Late Night ₹20 Flat Off",
+      "type": "FLAT",
+      "value": 20,
+      "minSubtotal": 140,
+      "maxDiscount": 20,
+      "applicableSkus": [],
+      "termsAndConditions": "Valid on orders ₹140+ between 10 PM and 4 AM. Cannot be clubbed with wallet coins.",
+      "oneTimePerUser": false,
+      "usedByUserIds": [],
+      "active": true,
+      "expiresAt": "2027-12-31",
+      "usedByPhones": []
+    },
+    {
+      "id": "cpn_2",
+      "code": "TAPRI15",
+      "title": "15% Off Squad Orders",
+      "type": "PERCENTAGE",
+      "value": 15,
+      "minSubtotal": 200,
+      "maxDiscount": 60,
+      "applicableSkus": [],
+      "termsAndConditions": "1-time per user. Maximum discount ₹60 on subtotal ₹200+.",
+      "oneTimePerUser": true,
+      "usedByUserIds": [],
+      "active": true,
+      "expiresAt": "2027-12-31",
+      "usedByPhones": []
+    },
+    {
+      "id": "cpn_3",
+      "code": "FLASK30",
+      "title": "₹30 Off Kesar Masala Flask",
+      "type": "ITEM_WISE",
+      "value": 30,
+      "minSubtotal": 120,
+      "maxDiscount": 30,
+      "applicableSkus": [
+        "ITN-CHAI-02",
+        "ITN-CMB-01"
+      ],
+      "termsAndConditions": "Applicable strictly on Sarafa Kesar Masala Flask & Charcha Founders Combo.",
+      "oneTimePerUser": false,
+      "usedByUserIds": [],
+      "active": true,
+      "expiresAt": "2027-12-31",
+      "usedByPhones": []
+    },
+    {
+      "id": "cpn_4",
+      "code": "CHASHBACK25",
+      "title": "25 Wallet Coins Cashback",
+      "type": "CASHBACK",
+      "value": 25,
+      "minSubtotal": 150,
+      "maxDiscount": 25,
+      "applicableSkus": [],
+      "termsAndConditions": "Credits 25 Wallet Coins directly into your @chaipecharcha.in Wallet upon order checkout.",
+      "oneTimePerUser": false,
+      "usedByUserIds": [],
+      "active": true,
+      "expiresAt": "2027-12-31",
+      "usedByPhones": []
+    }
+  ],
+  "expenses": [
+    {
+      "id": "exp_1",
+      "title": "Buffalo Milk Morning Batch (60L)",
+      "category": "Raw Ingredients",
+      "amount": 3840,
+      "paymentMode": "UPI",
+      "date": "2026-12-11",
+      "note": "Paid to Malwa Dairy",
+      "recordedBy": "Aarav Joshi"
+    },
+    {
+      "id": "exp_2",
+      "title": "Clay Kulhads Crate (500 pcs)",
+      "category": "Packaging",
+      "amount": 1750,
+      "paymentMode": "Cash",
+      "date": "2026-12-11",
+      "note": "Delivered to Vijay Nagar Hub",
+      "recordedBy": "Mahesh Kaka"
+    },
+    {
+      "id": "exp_3",
+      "title": "Rider Fuel & Night Allowance",
+      "category": "Delivery Payouts",
+      "amount": 950,
+      "paymentMode": "Bank Transfer",
+      "date": "2026-12-11",
+      "note": "Weekly fuel advance",
+      "recordedBy": "Aarav Joshi"
+    }
+  ],
+  "auditLogs": [
+    {
+      "id": "aud_a124608d",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "COUPON_DELETED",
+      "target": "TESTVERIFY50",
+      "timestamp": "2026-12-11T04:41:07.975Z",
+      "details": "Deleted coupon"
+    },
+    {
+      "id": "aud_f66e1232",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "CHALLENGE_DELETED",
+      "target": "Verify Challenge 067767",
+      "timestamp": "2026-12-11T04:41:07.972Z",
+      "details": "Deleted challenge"
+    },
+    {
+      "id": "aud_d3f23906",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "CHALLENGE_UPDATED",
+      "target": "Verify Challenge 067767",
+      "timestamp": "2026-12-11T04:41:07.970Z",
+      "details": "Status=Terminated"
+    },
+    {
+      "id": "aud_b7321203",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "WALLET_ADJUSTED",
+      "target": "validu067767@chaipecharcha.in",
+      "timestamp": "2026-12-11T04:41:07.921Z",
+      "details": "+100 coins (Test Cap)"
+    },
+    {
+      "id": "aud_76b0846b",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "COUPON_UPDATED",
+      "target": "TESTVERIFY50",
+      "timestamp": "2026-12-11T04:41:07.764Z",
+      "details": "Active=true, Value=25"
+    },
+    {
+      "id": "aud_dcfa02eb",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "COUPON_CREATED",
+      "target": "TESTVERIFY50",
+      "timestamp": "2026-12-11T04:41:07.759Z",
+      "details": "FLAT 20"
+    },
+    {
+      "id": "aud_87fc00e1",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "FESTIVAL_THEME_UPDATED",
+      "target": "Indori Tapri 3D Classic",
+      "timestamp": "2026-12-11T04:41:07.753Z",
+      "details": "Hot Kulhad Chai & Late-Night Snacks across Indore (10 PM – 4 AM)"
+    },
+    {
+      "id": "aud_89c23d12",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "FESTIVAL_THEME_UPDATED",
+      "target": "Christmas Winter Wonderland",
+      "timestamp": "2026-12-11T04:41:07.744Z",
+      "details": "Merry Christmas! Warm Cinnamon Chai, Plum Cake & Midnight Snow Vibes"
+    },
+    {
+      "id": "aud_4191035f",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "COUPON_DELETED",
+      "target": "TESTVERIFY50",
+      "timestamp": "2026-12-11T04:37:15.815Z",
+      "details": "Deleted coupon"
+    },
+    {
+      "id": "aud_aef17848",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "CHALLENGE_DELETED",
+      "target": "Verify Challenge 835613",
+      "timestamp": "2026-12-11T04:37:15.811Z",
+      "details": "Deleted challenge"
+    },
+    {
+      "id": "aud_b9a1cb2b",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "CHALLENGE_UPDATED",
+      "target": "Verify Challenge 835613",
+      "timestamp": "2026-12-11T04:37:15.808Z",
+      "details": "Status=Terminated"
+    },
+    {
+      "id": "aud_e551215a",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "WALLET_ADJUSTED",
+      "target": "validu835613@chaipecharcha.in",
+      "timestamp": "2026-12-11T04:37:15.768Z",
+      "details": "+100 coins (Test Cap)"
+    },
+    {
+      "id": "aud_53d87dce",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "COUPON_UPDATED",
+      "target": "TESTVERIFY50",
+      "timestamp": "2026-12-11T04:37:15.606Z",
+      "details": "Active=true, Value=25"
+    },
+    {
+      "id": "aud_ae6ccffc",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "COUPON_CREATED",
+      "target": "TESTVERIFY50",
+      "timestamp": "2026-12-11T04:37:15.598Z",
+      "details": "FLAT 20"
+    },
+    {
+      "id": "aud_7db034a6",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "FESTIVAL_THEME_UPDATED",
+      "target": "Indori Tapri 3D Classic",
+      "timestamp": "2026-12-11T04:37:15.593Z",
+      "details": "Hot Kulhad Chai & Late-Night Snacks across Indore (10 PM – 4 AM)"
+    },
+    {
+      "id": "aud_066fdd61",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "FESTIVAL_THEME_UPDATED",
+      "target": "Christmas Winter Wonderland",
+      "timestamp": "2026-12-11T04:37:15.588Z",
+      "details": "Merry Christmas! Warm Cinnamon Chai, Plum Cake & Midnight Snow Vibes"
+    },
+    {
+      "id": "aud_1",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "KITCHEN_SHIFT_OPENED",
+      "target": "Vijay Nagar Hub",
+      "timestamp": "2026-12-11T01:09:58.373Z",
+      "details": "Opened night operations shift (22:00 – 04:00)"
+    }
+  ],
+  "supportTickets": [
+    {
+      "id": "tkt_1",
+      "ticketNumber": "SUP-881",
+      "userId": "usr_rahul_1",
+      "customerName": "Rahul Sharma",
+      "customerPhone": "9826011223",
+      "customerEmail": "rahul@chaipecharcha.in",
+      "subject": "Extra kulhads for hostel order ITN-2041",
+      "orderId": "ITN-2041",
+      "assignedAgentId": "usr_agent_1",
+      "assignedAgentName": "Priya Tiwari",
+      "status": "Open",
+      "messages": [
+        {
+          "id": "m_1",
+          "sender": "customer",
+          "senderName": "Rahul Sharma",
+          "text": "Hi team, please pack 2 extra cardboard sleeves if possible for order ITN-2041!",
+          "at": "2026-12-11T04:06:58.372Z"
+        }
+      ],
+      "createdAt": "2026-12-11T04:06:58.372Z",
+      "updatedAt": "2026-12-11T04:06:58.372Z"
+    }
+  ],
+  "stories": [
+    {
+      "id": "st_1",
+      "title": "1:30 AM Adrak Boil at Vijay Nagar",
+      "caption": "Fresh Malwa ginger crushed for the midnight coding wave. Come join the charcha!",
+      "overlayText": "Midnight Kulhad Steam",
+      "mediaType": "illustration",
+      "visualTheme": "kulhad",
+      "musicTrackId": "trk_bw_1",
+      "musicTitle": "Chaiyya Chaiyya Tapri Lo-Fi",
+      "musicArtist": "Bollywood Midnight Mix",
+      "audioClipStartSec": 15,
+      "audioClipEndSec": 45,
+      "zoomLevel": 1.05,
+      "panX": 0,
+      "panY": 0,
+      "authorName": "Mahesh Kaka",
+      "authorHandle": "maheshchef@chaipecharcha.in",
+      "likes": [
+        {
+          "userId": "usr_rahul_1",
+          "userName": "Rahul Sharma",
+          "userEmail": "rahul@chaipecharcha.in",
+          "at": "2026-12-11T03:29:58.372Z"
+        },
+        {
+          "userId": "usr_ananya_1",
+          "userName": "Ananya Verma",
+          "userEmail": "ananya@chaipecharcha.in",
+          "at": "2026-12-11T03:47:58.372Z"
+        }
+      ],
+      "createdAt": "2026-12-11T02:34:58.372Z"
+    },
+    {
+      "id": "st_2",
+      "title": "Bhawarkuan Study Squad Flasks",
+      "caption": "4 flasks dispatched to Holkar & DAVV hostels in the last 30 mins. Free delivery above ₹299.",
+      "overlayText": "Hostel Flask Drop",
+      "mediaType": "illustration",
+      "visualTheme": "night",
+      "musicTrackId": "trk_hw_1",
+      "musicTitle": "Midnight City Synthwave",
+      "musicArtist": "Hollywood Chill",
+      "audioClipStartSec": 5,
+      "audioClipEndSec": 35,
+      "zoomLevel": 1,
+      "panX": 0,
+      "panY": 0,
+      "authorName": "Aarav Joshi",
+      "authorHandle": "admin@chaipecharcha.in",
+      "likes": [
+        {
+          "userId": "usr_vikram_1",
+          "userName": "Vikram Patidar",
+          "userEmail": "vikram@chaipecharcha.in",
+          "at": "2026-12-11T03:57:58.372Z"
+        }
+      ],
+      "createdAt": "2026-12-11T01:39:58.372Z"
+    },
+    {
+      "id": "st_3",
+      "title": "Idea Arena Pitch Night",
+      "caption": "Got a startup, EdTech, or agritech idea? Share it in Chai Pe Charcha & find your co-builder.",
+      "overlayText": "Sirf Charcha Nahi!",
+      "mediaType": "illustration",
+      "visualTheme": "charcha",
+      "musicTrackId": "trk_bw_2",
+      "musicTitle": "Ilahi Acoustic Unplugged",
+      "musicArtist": "Bollywood Acoustic",
+      "audioClipStartSec": 20,
+      "audioClipEndSec": 50,
+      "zoomLevel": 1,
+      "panX": 0,
+      "panY": 0,
+      "authorName": "Ananya Verma",
+      "authorHandle": "ananya@chaipecharcha.in",
+      "likes": [],
+      "createdAt": "2026-12-11T00:09:58.372Z"
+    }
+  ],
+  "banners": [
+    {
+      "id": "ban_1",
+      "title": "Refer 2 Friends → 40 Wallet Coins (2 Free Chais!)",
+      "subtitle": "Your friend gets ₹10 instant bonus. When 2 friends order, 40 coins credit straight to your Wallet.",
+      "ctaLabel": "Copy Referral Link",
+      "ctaRoute": "#refer-earn",
+      "badgeText": "Tapri Rewards",
+      "active": true
+    },
+    {
+      "id": "ban_2",
+      "title": "Sirf Charcha Nahi, Ab Kuch Karna Hai!",
+      "subtitle": "Talk openly in Community, drop 300-char ideas in the Arena, and lock IP agreements.",
+      "ctaLabel": "Enter Open Community",
+      "ctaRoute": "/community",
+      "badgeText": "ITN Hub",
+      "active": true
+    }
+  ],
+  "referrals": [
+    {
+      "id": "ref_1",
+      "referrerUserId": "usr_rahul_1",
+      "referrerCode": "RAHUL40",
+      "friendUserId": "usr_ananya_1",
+      "friendName": "Ananya Verma",
+      "friendPhone": "9826022334",
+      "qualifyingOrderId": "ord_live_2",
+      "status": "Qualified",
+      "createdAt": "2026-12-09T18:49:58.373Z"
+    }
+  ],
+  "communityPosts": [
+    {
+      "id": "post_1",
+      "authorId": "usr_rahul_1",
+      "authorName": "Rahul Sharma",
+      "authorHandle": "rahul@chaipecharcha.in",
+      "category": "Education and Teaching",
+      "title": "Why Hindi-medium STEM students drop out in Semester 1 — and how micro-audio explainers fix it",
+      "body": "Over 60% of first-year B.Sc. students in MP struggle not with concepts, but sudden English technical jargon. We are piloting 3-minute bilingual audio explainers paired with visual flashcards. Looking for a React Native developer and illustrator!",
+      "visualTag": "EdTech · Bilingual Audio",
+      "likes": [
+        "usr_ananya_1",
+        "usr_vikram_1"
+      ],
+      "savedBy": [
+        "usr_ananya_1"
+      ],
+      "comments": [
+        {
+          "id": "c_1",
+          "authorName": "Vikram Patidar",
+          "authorHandle": "vikram@chaipecharcha.in",
+          "text": "Count me in for offline caching + lightweight audio player architecture!",
+          "at": "2026-12-11T03:04:58.372Z"
+        }
+      ],
+      "reports": [],
+      "createdAt": "2026-12-11T00:59:58.372Z"
+    },
+    {
+      "id": "post_2",
+      "authorId": "usr_ananya_1",
+      "authorName": "Ananya Verma",
+      "authorHandle": "ananya@chaipecharcha.in",
+      "category": "Environmental Projects",
+      "title": "Zero-plastic Kulhad Return & Bio-Compost Loop for Indore Night Stalls",
+      "body": "Every night thousands of clay kulhads end up crushed in regular bins. What if riders collect rinsed clay pieces for local nursery pots & vermicompost?",
+      "visualTag": "Sustainability · Indore",
+      "likes": [
+        "usr_rahul_1"
+      ],
+      "savedBy": [],
+      "comments": [],
+      "reports": [],
+      "createdAt": "2026-12-10T22:49:58.372Z"
+    }
+  ],
+  "ideas": [
+    {
+      "id": "idea_1",
+      "authorId": "usr_rahul_1",
+      "authorName": "Rahul Sharma",
+      "authorHandle": "rahul@chaipecharcha.in",
+      "title": "Bolti Kitab — Offline Bilingual STEM Audio Lab",
+      "shortDescription": "3-minute Hinglish concept capsules synced with college syllabi that work completely offline for Tier-2 hostel students.",
+      "detailedDescription": "Students in Bhawarkuan hostels and rural districts need concise, relatable Hindi-English bridges for Physics, Chemistry, and Coding.",
+      "category": "Education and Teaching",
+      "problemStatement": "Sudden language shift from Hindi school medium to English college textbooks causes high failure rates.",
+      "proposedSolution": "Peer-reviewed 3-minute audio cards + interactive diagrams packaged in a progressive web/mobile app.",
+      "expectedImpact": "Reach 5,000+ MP college students within 6 months.",
+      "requiredSkills": [
+        "TypeScript",
+        "UI/UX Design",
+        "Hindi Pedagogy",
+        "Audio Editing"
+      ],
+      "estimatedBudget": "₹15,000 initial cloud & mic kit",
+      "expectedTimeline": "8 Weeks to Pilot Launch",
+      "collaborationRequired": true,
+      "visibility": "Public",
+      "status": "Approved for Collaboration",
+      "votes": [
+        "usr_ananya_1",
+        "usr_vikram_1",
+        "usr_admin_1"
+      ],
+      "reviews": [
+        {
+          "id": "rev_1",
+          "reviewerName": "Vikram Patidar",
+          "reviewerHandle": "vikram@chaipecharcha.in",
+          "feasibilityScore": 9,
+          "clarityScore": 9,
+          "impactScore": 10,
+          "note": "Audio compression + IndexedDB offline sync is very feasible in 6 weeks.",
+          "at": "2026-12-10T21:29:58.372Z"
+        }
+      ],
+      "comments": [
+        {
+          "id": "ic_1",
+          "authorName": "Ananya Verma",
+          "authorHandle": "ananya@chaipecharcha.in",
+          "text": "I can craft the flashcard visual language and onboarding flow.",
+          "at": "2026-12-10T21:49:58.372Z"
+        }
+      ],
+      "linkedProjectId": "proj_1",
+      "createdAt": "2026-12-10T08:09:58.372Z"
+    },
+    {
+      "id": "idea_2",
+      "authorId": "usr_vikram_1",
+      "authorName": "Vikram Patidar",
+      "authorHandle": "vikram@chaipecharcha.in",
+      "title": "MandiPulse — Malwa Cold-Storage Alert Network",
+      "shortDescription": "WhatsApp & voice-first cold storage slot booking with real-time Malwa mandi rate alerts for onion and potato farmers.",
+      "detailedDescription": "Small farmers near Indore & Dewas lose 18% of produce waiting for middlemen quotes.",
+      "category": "Agriculture",
+      "problemStatement": "Lack of transparent per-quintal cold storage availability and distress selling.",
+      "proposedSolution": "Voice-assisted slot booking + live mandi trend tracker.",
+      "expectedImpact": "Save ₹12,000/acre per harvest season.",
+      "requiredSkills": [
+        "Agriculture",
+        "Node.js",
+        "Voice UI",
+        "Finance and Accounting"
+      ],
+      "estimatedBudget": "₹25,000 pilot",
+      "expectedTimeline": "12 Weeks",
+      "collaborationRequired": true,
+      "visibility": "Public",
+      "status": "Under Review",
+      "votes": [
+        "usr_rahul_1"
+      ],
+      "reviews": [],
+      "comments": [],
+      "createdAt": "2026-12-10T18:09:58.372Z"
+    }
+  ],
+  "projects": [
+    {
+      "id": "proj_1",
+      "ideaId": "idea_1",
+      "title": "Bolti Kitab — Offline Bilingual STEM Lab",
+      "summary": "Active cross-department build combining Education pedagogy, UI/UX design, and React offline audio architecture.",
+      "category": "Education and Teaching",
+      "ownerId": "usr_rahul_1",
+      "ownerHandle": "rahul@chaipecharcha.in",
+      "isOpenLoop": true,
+      "neededSkills": [
+        "Marketing & Growth",
+        "Audio Editing"
+      ],
+      "completedSummary": "Completed 12 Physics script drafts and initial wireframes.",
+      "remainingTasksSummary": "Need Audio Engine integration and Campus Ambassador launch plan.",
+      "status": "Open Loop",
+      "members": [
+        {
+          "userId": "usr_rahul_1",
+          "name": "Rahul Sharma",
+          "handle": "rahul@chaipecharcha.in",
+          "roleTitle": "Curriculum & Content Lead",
+          "department": "Education & Content",
+          "skills": [
+            "Curriculum Design",
+            "Hindi Pedagogy"
+          ],
+          "contributionScore": 45,
+          "joinedAt": "2026-12-10T13:09:58.372Z"
+        },
+        {
+          "userId": "usr_ananya_1",
+          "name": "Ananya Verma",
+          "handle": "ananya@chaipecharcha.in",
+          "roleTitle": "Product Design Lead",
+          "department": "Creative & Design",
+          "skills": [
+            "UI/UX Design",
+            "Brand Identity"
+          ],
+          "contributionScore": 30,
+          "joinedAt": "2026-12-10T13:59:58.372Z"
+        },
+        {
+          "userId": "usr_vikram_1",
+          "name": "Vikram Patidar",
+          "handle": "vikram@chaipecharcha.in",
+          "roleTitle": "Platform Architect",
+          "department": "Technology & Software",
+          "skills": [
+            "TypeScript",
+            "React",
+            "API Architecture"
+          ],
+          "contributionScore": 25,
+          "joinedAt": "2026-12-10T14:49:58.372Z"
+        },
+        {
+          "userId": "usr_dbbb27e4",
+          "name": "Valid User",
+          "handle": "validu835613@chaipecharcha.in",
+          "roleTitle": "Loop Contributor",
+          "department": "Community & Ideas",
+          "skills": [],
+          "contributionScore": 15,
+          "joinedAt": "2026-12-11T04:37:15.800Z"
+        },
+        {
+          "userId": "usr_9e97a4fc",
+          "name": "Valid User",
+          "handle": "validu067767@chaipecharcha.in",
+          "roleTitle": "Loop Contributor",
+          "department": "Community & Ideas",
+          "skills": [],
+          "contributionScore": 15,
+          "joinedAt": "2026-12-11T04:41:07.962Z"
+        }
+      ],
+      "tasks": [
+        {
+          "id": "tsk_1",
+          "title": "Record first 10 Electrostatics Hinglish scripts",
+          "department": "Education & Content",
+          "assigneeHandle": "rahul@chaipecharcha.in",
+          "status": "Done",
+          "dueDate": "2026-12-20",
+          "deliverableNote": "10 verified scripts uploaded"
+        },
+        {
+          "id": "tsk_2",
+          "title": "Design offline audio card player UI",
+          "department": "Creative & Design",
+          "assigneeHandle": "ananya@chaipecharcha.in",
+          "status": "In Progress",
+          "dueDate": "2026-12-24"
+        },
+        {
+          "id": "tsk_3",
+          "title": "Implement IndexedDB audio pack caching",
+          "department": "Technology & Software",
+          "assigneeHandle": "vikram@chaipecharcha.in",
+          "status": "Open",
+          "dueDate": "2026-12-28"
+        }
+      ],
+      "milestones": [
+        {
+          "id": "ms_1",
+          "title": "10 Pilot Capsules Scripted & Reviewed",
+          "targetDate": "2026-12-20",
+          "completed": true
+        },
+        {
+          "id": "ms_2",
+          "title": "Offline Web Player Alpha with 50 Students",
+          "targetDate": "2027-01-10",
+          "completed": false
+        }
+      ],
+      "discussions": [
+        {
+          "id": "pd_1",
+          "authorName": "Vikram Patidar",
+          "authorHandle": "vikram@chaipecharcha.in",
+          "text": "Before we ship Alpha, let us finalize our Background IP and Revenue Split in the Agreement Builder.",
+          "at": "2026-12-11T02:09:58.372Z"
+        }
+      ],
+      "createdAt": "2026-12-10T13:09:58.372Z",
+      "steps": [
+        {
+          "id": "step_67d7d9",
+          "stepNumber": 1,
+          "authorId": "usr_dbbb27e4",
+          "authorName": "Valid User",
+          "authorHandle": "validu835613@chaipecharcha.in",
+          "text": "Verified verification check for Open Loop collaborative step timeline.",
+          "helpfulUserIds": [],
+          "createdAt": "2026-12-11T04:37:15.800Z"
+        },
+        {
+          "id": "step_1d20db",
+          "stepNumber": 2,
+          "authorId": "usr_9e97a4fc",
+          "authorName": "Valid User",
+          "authorHandle": "validu067767@chaipecharcha.in",
+          "text": "Verified verification check for Open Loop collaborative step timeline.",
+          "helpfulUserIds": [],
+          "createdAt": "2026-12-11T04:41:07.962Z"
+        }
+      ],
+      "bookmarkedBy": [],
+      "subscribedBy": [],
+      "stepTarget": 6,
+      "views": 40
+    }
+  ],
+  "agreements": [
+    {
+      "id": "agr_1",
+      "projectId": "proj_1",
+      "projectTitle": "Bolti Kitab — Offline Bilingual STEM Lab",
+      "version": 1,
+      "createdByHandle": "rahul@chaipecharcha.in",
+      "sections": [
+        {
+          "key": "project_purpose",
+          "title": "1. Project Purpose & Scope",
+          "content": "Defines the core deliverable, target milestone, and non-commercial/commercial intent agreed by all team members."
+        },
+        {
+          "key": "project_ownership",
+          "title": "2. Project Ownership Structure",
+          "content": "Ownership is shared transparently according to signed split declarations below; no unilateral 100% auto-claim applies."
+        },
+        {
+          "key": "background_ip",
+          "title": "3. Background IP Protection",
+          "content": "Pre-existing code, curriculum, datasets, or brand assets brought by a contributor remain strictly owned by that contributor."
+        },
+        {
+          "key": "new_work_ip",
+          "title": "4. New Work & Joint IP Ownership",
+          "content": "All new deliverables created during execution belong jointly to the project entity or designated license holders as specified."
+        },
+        {
+          "key": "revenue_profit_share",
+          "title": "5. Revenue & Profit Sharing",
+          "content": "Net revenue after documented expenses is distributed strictly according to the individually approved percentage table."
+        },
+        {
+          "key": "role_deliverables",
+          "title": "6. Roles, Departments & Deliverables",
+          "content": "Each department lead commits to clearly listed tasks, deadlines, and acceptance criteria inside the Project Control Room."
+        },
+        {
+          "key": "time_commitment",
+          "title": "7. Time & Effort Commitment",
+          "content": "Contributors state realistic weekly hours; missed milestones require advance notice to the team."
+        },
+        {
+          "key": "voting_decision_rights",
+          "title": "8. Voting & Decision Rights",
+          "content": "Major product pivots, licensing, and budget spends require majority weighted approval from active signed contributors."
+        },
+        {
+          "key": "expense_reimbursement",
+          "title": "9. Expense Approval & Reimbursement",
+          "content": "Only pre-approved out-of-pocket expenses with receipts are reimbursed before profit distribution."
+        },
+        {
+          "key": "confidentiality",
+          "title": "10. Confidentiality & Trade Secrets",
+          "content": "Unpublished prototypes, customer lists, and partner terms remain confidential during active execution."
+        },
+        {
+          "key": "attribution_footprint",
+          "title": "11. Public Attribution & My Footprint",
+          "content": "Every verified contributor earns permanent attribution on the completed project record and My Footprint portfolio."
+        },
+        {
+          "key": "onboarding_new_members",
+          "title": "12. Onboarding New Contributors",
+          "content": "Adding new members or reallocating shares triggers a new Agreement version requiring explicit approval."
+        },
+        {
+          "key": "exit_removal",
+          "title": "13. Voluntary Exit & Inactivity Terms",
+          "content": "Exiting members retain credit and pro-rata rights only for verified completed deliverables."
+        },
+        {
+          "key": "non_compete_fairness",
+          "title": "14. Fair Collaboration & Non-Solicitation",
+          "content": "Members agree not to clone active private team deliverables independently during execution."
+        },
+        {
+          "key": "quality_review",
+          "title": "15. Deliverable Quality & Review",
+          "content": "Milestones are marked complete only after peer verification in the Control Room."
+        },
+        {
+          "key": "license_open_source",
+          "title": "16. Licensing & Commercialization",
+          "content": "Commercial licensing or open-source release requires written consensus under versioned agreement."
+        },
+        {
+          "key": "dispute_resolution",
+          "title": "17. Dispute Resolution & Mediation",
+          "content": "Disagreements are resolved first via internal team mediation, then documented ITN arbitration review."
+        },
+        {
+          "key": "governing_signatures",
+          "title": "18. Digital Acceptance & Governing Audit Trail",
+          "content": "Agreement becomes binding only once every listed collaborator explicitly clicks Approve on the current version."
+        }
+      ],
+      "splits": [
+        {
+          "memberHandle": "rahul@chaipecharcha.in",
+          "memberName": "Rahul Sharma",
+          "role": "Curriculum & Content Lead",
+          "revenueSharePct": 40,
+          "equityOrCreditNote": "Primary Author & Pedagogy Co-Lead",
+          "backgroundIpDeclared": "Pre-existing 2024 Physics handwritten lecture archive",
+          "approved": true,
+          "approvedAt": "2026-12-11T02:29:58.373Z"
+        },
+        {
+          "memberHandle": "ananya@chaipecharcha.in",
+          "memberName": "Ananya Verma",
+          "role": "Product Design Lead",
+          "revenueSharePct": 25,
+          "equityOrCreditNote": "Design Co-Lead & Brand Credit",
+          "backgroundIpDeclared": "Personal Figma component primitives",
+          "approved": true,
+          "approvedAt": "2026-12-11T02:39:58.373Z"
+        },
+        {
+          "memberHandle": "vikram@chaipecharcha.in",
+          "memberName": "Vikram Patidar",
+          "role": "Platform Architect",
+          "revenueSharePct": 35,
+          "equityOrCreditNote": "Technical Co-Lead",
+          "backgroundIpDeclared": "Reusable audio chunk compression utility",
+          "approved": false
+        }
+      ],
+      "changeHistory": [
+        {
+          "version": 1,
+          "editedBy": "rahul@chaipecharcha.in",
+          "note": "Initial 18-section collaboration agreement drafted with explicit background IP declarations.",
+          "at": "2026-12-11T02:19:58.373Z"
+        }
+      ],
+      "status": "Negotiating",
+      "createdAt": "2026-12-11T02:19:58.373Z"
+    }
+  ],
+  "challenges": [
+    {
+      "id": "chg_1",
+      "title": "Indore Smart Night-Life & Civic Mobility Challenge",
+      "sponsor": "ITN Civic Labs",
+      "category": "Social Impact",
+      "reward": "₹50,000 Micro-Grant + 6 Months Cloud Kitchen Mentorship",
+      "deadline": "2027-01-31",
+      "description": "Propose practical, field-tested solutions for safer night commuting, zero-waste food packaging, or student study hubs in Indore.",
+      "participantHandles": [
+        "rahul@chaipecharcha.in",
+        "ananya@chaipecharcha.in"
+      ],
+      "submissions": [
+        {
+          "id": "sub_1",
+          "authorHandle": "ananya@chaipecharcha.in",
+          "title": "Kulhad-to-Planter Circular Collection Box",
+          "summary": "Drop-off crates at 15 Indore tapris turning broken kulhads into nursery planters.",
+          "at": "2026-12-10T19:49:58.373Z"
+        }
+      ],
+      "status": "Active"
+    }
+  ],
+  "messages": [
+    {
+      "id": "dm_1",
+      "fromHandle": "ananya@chaipecharcha.in",
+      "fromName": "Ananya Verma",
+      "toHandle": "rahul@chaipecharcha.in",
+      "projectId": "proj_1",
+      "text": "Uploaded the dark-mode Tapri card layouts for Bolti Kitab. Ready for review!",
+      "at": "2026-12-11T03:14:58.373Z"
+    }
+  ],
+  "notifications": [
+    {
+      "id": "not_6b9010e8",
+      "userId": "usr_9e97a4fc",
+      "title": "COD Re-Enabled!",
+      "body": "You completed 2 Prepaid UPI orders. Cash on Delivery (COD) is now active again on your account.",
+      "route": "/",
+      "read": false,
+      "createdAt": "2026-12-11T04:41:07.955Z"
+    },
+    {
+      "id": "not_1",
+      "userId": "usr_rahul_1",
+      "title": "Agreement awaiting Vikram approval",
+      "body": "Bolti Kitab v1 has 2/3 member approvals. 1 signature remaining to lock.",
+      "route": "/community?tab=agreements",
+      "read": false,
+      "createdAt": "2026-12-11T02:49:58.373Z"
+    },
+    {
+      "id": "not_2",
+      "userId": "usr_rahul_1",
+      "title": "40 Wallet Coins Credited!",
+      "body": "2 referred friends joined — 40 Wallet Coins (worth 2 Free Chais) added to your Wallet.",
+      "route": "/",
+      "read": false,
+      "createdAt": "2026-12-10T23:09:58.373Z"
+    }
+  ],
+  "activities": [
+    {
+      "id": "act_854c33f9",
+      "userId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorHandle": "admin@chaipecharcha.in",
+      "area": "admin",
+      "action": "CHALLENGE_MODERATED",
+      "summary": "Set challenge \"Verify Challenge 067767\" to Terminated",
+      "at": "2026-12-11T04:41:07.970Z"
+    },
+    {
+      "id": "act_6fb28b3b",
+      "userId": "usr_9e97a4fc",
+      "actorName": "Valid User",
+      "actorHandle": "validu067767@chaipecharcha.in",
+      "area": "charcha",
+      "action": "CHALLENGE_CREATED",
+      "summary": "Created challenge \"Verify Challenge 067767\"",
+      "at": "2026-12-11T04:41:07.966Z"
+    },
+    {
+      "id": "act_88163243",
+      "userId": "usr_9e97a4fc",
+      "actorName": "Valid User",
+      "actorHandle": "validu067767@chaipecharcha.in",
+      "area": "charcha",
+      "action": "OPEN_LOOP_STEP",
+      "summary": "Added Step #2 to \"Bolti Kitab — Offline Bilingual STEM Lab\"",
+      "at": "2026-12-11T04:41:07.962Z"
+    },
+    {
+      "id": "act_8c182ada",
+      "userId": "usr_9e97a4fc",
+      "actorName": "Valid User",
+      "actorHandle": "validu067767@chaipecharcha.in",
+      "area": "store",
+      "action": "ORDER_PLACED",
+      "summary": "Placed ITN-2049 (₹195 · UPI)",
+      "at": "2026-12-11T04:41:07.955Z"
+    },
+    {
+      "id": "act_8b876d2c",
+      "userId": "usr_9e97a4fc",
+      "actorName": "Valid User",
+      "actorHandle": "validu067767@chaipecharcha.in",
+      "area": "store",
+      "action": "ORDER_PLACED",
+      "summary": "Placed ITN-2048 (₹195 · UPI)",
+      "at": "2026-12-11T04:41:07.951Z"
+    },
+    {
+      "id": "act_c0bc1cef",
+      "userId": "usr_9e97a4fc",
+      "actorName": "Valid User",
+      "actorHandle": "validu067767@chaipecharcha.in",
+      "area": "store",
+      "action": "ORDER_CANCELLED",
+      "summary": "Cancelled ITN-2047 (COD) · Penalty -20 Coins",
+      "at": "2026-12-11T04:41:07.941Z"
+    },
+    {
+      "id": "act_5b45cef9",
+      "userId": "usr_9e97a4fc",
+      "actorName": "Valid User",
+      "actorHandle": "validu067767@chaipecharcha.in",
+      "area": "store",
+      "action": "ORDER_PLACED",
+      "summary": "Placed ITN-2047 (₹195 · COD)",
+      "at": "2026-12-11T04:41:07.938Z"
+    },
+    {
+      "id": "act_ad77ab07",
+      "userId": "usr_9e97a4fc",
+      "actorName": "Valid User",
+      "actorHandle": "validu067767@chaipecharcha.in",
+      "area": "store",
+      "action": "ORDER_CANCELLED",
+      "summary": "Cancelled ITN-2046 (COD) · Penalty -12 Coins",
+      "at": "2026-12-11T04:41:07.935Z"
+    },
+    {
+      "id": "act_e5346247",
+      "userId": "usr_9e97a4fc",
+      "actorName": "Valid User",
+      "actorHandle": "validu067767@chaipecharcha.in",
+      "area": "store",
+      "action": "ORDER_PLACED",
+      "summary": "Placed ITN-2046 (₹120 · COD)",
+      "at": "2026-12-11T04:41:07.928Z"
+    },
+    {
+      "id": "act_580ef53a",
+      "userId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorHandle": "admin@chaipecharcha.in",
+      "area": "wallet",
+      "action": "ADMIN_WALLET_ADJUST",
+      "summary": "+100 coins for validu067767@chaipecharcha.in: Test Cap",
+      "at": "2026-12-11T04:41:07.921Z"
+    },
+    {
+      "id": "act_dfe10f1d",
+      "userId": "usr_9e97a4fc",
+      "actorName": "Valid User",
+      "actorHandle": "validu067767@chaipecharcha.in",
+      "area": "wallet",
+      "action": "SIGNUP_WHATSAPP_BONUS",
+      "summary": "Verified WhatsApp 9826127767 & credited +10 Coins",
+      "at": "2026-12-11T04:41:07.916Z"
+    },
+    {
+      "id": "act_4a1c8fca",
+      "userId": "usr_9e97a4fc",
+      "actorName": "Valid User",
+      "actorHandle": "validu067767@chaipecharcha.in",
+      "area": "auth",
+      "action": "USER_REGISTERED",
+      "summary": "Registered validu067767@chaipecharcha.in (awaiting WhatsApp verification)",
+      "at": "2026-12-11T04:41:07.901Z"
+    },
+    {
+      "id": "act_300049e7",
+      "userId": "usr_58b74434",
+      "actorName": "Test User",
+      "actorHandle": "testu067767@chaipecharcha.in",
+      "area": "auth",
+      "action": "USER_REGISTERED",
+      "summary": "Registered testu067767@chaipecharcha.in (flagged fake mobile -1 penalty)",
+      "at": "2026-12-11T04:41:07.851Z"
+    },
+    {
+      "id": "act_320b36a8",
+      "userId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorHandle": "admin@chaipecharcha.in",
+      "area": "admin",
+      "action": "COUPON_CREATED",
+      "summary": "Created coupon TESTVERIFY50",
+      "at": "2026-12-11T04:41:07.759Z"
+    },
+    {
+      "id": "act_5fb5f697",
+      "userId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorHandle": "admin@chaipecharcha.in",
+      "area": "admin",
+      "action": "THEME_UPDATED",
+      "summary": "Activated 3D Festival Theme: Indori Tapri 3D Classic",
+      "at": "2026-12-11T04:41:07.753Z"
+    },
+    {
+      "id": "act_201245d3",
+      "userId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorHandle": "admin@chaipecharcha.in",
+      "area": "admin",
+      "action": "THEME_UPDATED",
+      "summary": "Activated 3D Festival Theme: Christmas Winter Wonderland",
+      "at": "2026-12-11T04:41:07.744Z"
+    },
+    {
+      "id": "act_fe8033ac",
+      "userId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorHandle": "admin@chaipecharcha.in",
+      "area": "auth",
+      "action": "USER_LOGIN",
+      "summary": "admin@chaipecharcha.in signed in",
+      "at": "2026-12-11T04:41:07.728Z"
+    },
+    {
+      "id": "act_954fc86d",
+      "userId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorHandle": "admin@chaipecharcha.in",
+      "area": "admin",
+      "action": "CHALLENGE_MODERATED",
+      "summary": "Set challenge \"Verify Challenge 835613\" to Terminated",
+      "at": "2026-12-11T04:37:15.808Z"
+    },
+    {
+      "id": "act_58578b03",
+      "userId": "usr_dbbb27e4",
+      "actorName": "Valid User",
+      "actorHandle": "validu835613@chaipecharcha.in",
+      "area": "charcha",
+      "action": "CHALLENGE_CREATED",
+      "summary": "Created challenge \"Verify Challenge 835613\"",
+      "at": "2026-12-11T04:37:15.804Z"
+    },
+    {
+      "id": "act_5b746190",
+      "userId": "usr_dbbb27e4",
+      "actorName": "Valid User",
+      "actorHandle": "validu835613@chaipecharcha.in",
+      "area": "charcha",
+      "action": "OPEN_LOOP_STEP",
+      "summary": "Added Step #1 to \"Bolti Kitab — Offline Bilingual STEM Lab\"",
+      "at": "2026-12-11T04:37:15.800Z"
+    },
+    {
+      "id": "act_443068c5",
+      "userId": "usr_dbbb27e4",
+      "actorName": "Valid User",
+      "actorHandle": "validu835613@chaipecharcha.in",
+      "area": "store",
+      "action": "ORDER_CANCELLED",
+      "summary": "Cancelled ITN-2045 (COD) · Penalty -16 Coins",
+      "at": "2026-12-11T04:37:15.788Z"
+    },
+    {
+      "id": "act_224c5390",
+      "userId": "usr_dbbb27e4",
+      "actorName": "Valid User",
+      "actorHandle": "validu835613@chaipecharcha.in",
+      "area": "store",
+      "action": "ORDER_PLACED",
+      "summary": "Placed ITN-2045 (₹160 · COD)",
+      "at": "2026-12-11T04:37:15.784Z"
+    },
+    {
+      "id": "act_3c6b413d",
+      "userId": "usr_dbbb27e4",
+      "actorName": "Valid User",
+      "actorHandle": "validu835613@chaipecharcha.in",
+      "area": "store",
+      "action": "ORDER_CANCELLED",
+      "summary": "Cancelled ITN-2044 (COD) · Penalty -9 Coins",
+      "at": "2026-12-11T04:37:15.780Z"
+    },
+    {
+      "id": "act_285ac1bb",
+      "userId": "usr_dbbb27e4",
+      "actorName": "Valid User",
+      "actorHandle": "validu835613@chaipecharcha.in",
+      "area": "store",
+      "action": "ORDER_PLACED",
+      "summary": "Placed ITN-2044 (₹85 · COD)",
+      "at": "2026-12-11T04:37:15.775Z"
+    },
+    {
+      "id": "act_88f363ea",
+      "userId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorHandle": "admin@chaipecharcha.in",
+      "area": "wallet",
+      "action": "ADMIN_WALLET_ADJUST",
+      "summary": "+100 coins for validu835613@chaipecharcha.in: Test Cap",
+      "at": "2026-12-11T04:37:15.768Z"
+    },
+    {
+      "id": "act_a0b74fb8",
+      "userId": "usr_dbbb27e4",
+      "actorName": "Valid User",
+      "actorHandle": "validu835613@chaipecharcha.in",
+      "area": "auth",
+      "action": "USER_REGISTERED",
+      "summary": "Registered validu835613@chaipecharcha.in (awaiting WhatsApp verification)",
+      "at": "2026-12-11T04:37:15.750Z"
+    },
+    {
+      "id": "act_e1f141f0",
+      "userId": "usr_75835509",
+      "actorName": "Test User",
+      "actorHandle": "testu835613@chaipecharcha.in",
+      "area": "auth",
+      "action": "USER_REGISTERED",
+      "summary": "Registered testu835613@chaipecharcha.in (flagged fake mobile -1 penalty)",
+      "at": "2026-12-11T04:37:15.691Z"
+    },
+    {
+      "id": "act_cfec8792",
+      "userId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorHandle": "admin@chaipecharcha.in",
+      "area": "admin",
+      "action": "COUPON_CREATED",
+      "summary": "Created coupon TESTVERIFY50",
+      "at": "2026-12-11T04:37:15.598Z"
+    },
+    {
+      "id": "act_c8f9b880",
+      "userId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorHandle": "admin@chaipecharcha.in",
+      "area": "admin",
+      "action": "THEME_UPDATED",
+      "summary": "Activated 3D Festival Theme: Indori Tapri 3D Classic",
+      "at": "2026-12-11T04:37:15.593Z"
+    },
+    {
+      "id": "act_f47e0b45",
+      "userId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorHandle": "admin@chaipecharcha.in",
+      "area": "admin",
+      "action": "THEME_UPDATED",
+      "summary": "Activated 3D Festival Theme: Christmas Winter Wonderland",
+      "at": "2026-12-11T04:37:15.588Z"
+    },
+    {
+      "id": "act_b84092d9",
+      "userId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorHandle": "admin@chaipecharcha.in",
+      "area": "auth",
+      "action": "USER_LOGIN",
+      "summary": "admin@chaipecharcha.in signed in",
+      "at": "2026-12-11T04:37:15.576Z"
+    }
+  ]
+}

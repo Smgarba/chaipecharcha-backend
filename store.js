@@ -1,0 +1,1908 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { connectMongo, isMongoConnected } from "./config/db.js";
+import {
+  ActivityLogModel,
+  AgreementModel,
+  AuditLogModel,
+  ChallengeModel,
+  CommunityPostModel,
+  CouponModel,
+  DeliveryNoticeModel,
+  DeliveryPartnerModel,
+  DirectMessageModel,
+  ExpenseEntryModel,
+  HeroSlideModel,
+  IdeaModel,
+  IngredientModel,
+  MenuItemModel,
+  MusicTrackModel,
+  OrderModel,
+  ProjectModel,
+  PromoBannerModel,
+  RecipeMappingModel,
+  ReferralRecordModel,
+  SupplierModel,
+  SupportTicketModel,
+  SystemConfigModel,
+  TapriStoryModel,
+  UserModel,
+  UserNotificationModel
+} from "./models/MernModels.js";
+const FESTIVAL_PRESETS = {
+  default: {
+    presetKey: "default",
+    name: "Indori Tapri 3D Classic",
+    taglineBanner: "Hot Kulhad Chai & Late-Night Snacks across Indore (10 PM \u2013 4 AM)",
+    greetingText: "Sirf Charcha Nahi, Ab Kuch Karna Hai!",
+    accentTone: "amber",
+    surfaceMode: "warm-paper",
+    buttonVariant: "tapri-3d",
+    motifLabel: "Signature Copper & Clay"
+  },
+  christmas: {
+    presetKey: "christmas",
+    name: "Christmas Winter Wonderland",
+    taglineBanner: "Merry Christmas! Warm Cinnamon Chai, Plum Cake & Midnight Snow Vibes",
+    greetingText: "Celebrate Christmas Night with Hot Kulhad Chai & Fresh Ideas",
+    accentTone: "christmas",
+    surfaceMode: "night-tapri",
+    buttonVariant: "frost-glass",
+    motifLabel: "Pine Green \xB7 Holly Crimson \xB7 Snow Gold"
+  },
+  diwali: {
+    presetKey: "diwali",
+    name: "Diwali Royal Gold & Diyas",
+    taglineBanner: "Shubh Deepavali! Complimentary Elaichi Upgrade on Festive Flasks",
+    greetingText: "Light Up Ideas & Late-Night Conversations This Diwali",
+    accentTone: "saffron",
+    surfaceMode: "night-tapri",
+    buttonVariant: "royal-bevel",
+    motifLabel: "Diya Gold \xB7 Saffron Ember"
+  },
+  holi: {
+    presetKey: "holi",
+    name: "Holi Gulal 3D Splash",
+    taglineBanner: "Bura Na Mano, Chai Piyo! Special Thandai & Bun Maska Combos Live",
+    greetingText: "Colors of Collaboration \u2014 Share Ideas & Celebrate Together",
+    accentTone: "magenta",
+    surfaceMode: "warm-paper",
+    buttonVariant: "festive-pill",
+    motifLabel: "Magenta \xB7 Marigold \xB7 Turquoise"
+  },
+  monsoon: {
+    presetKey: "monsoon",
+    name: "Malwa Monsoon Cozy",
+    taglineBanner: "Barish + Adrak Kulhad Chai + Garma-Garam Indori Poha",
+    greetingText: "Rain Outside, Warm Tapri Ideas Inside",
+    accentTone: "teal",
+    surfaceMode: "night-tapri",
+    buttonVariant: "frost-glass",
+    motifLabel: "Monsoon Teal \xB7 Warm Brass"
+  },
+  winter: {
+    presetKey: "winter",
+    name: "Winter Kulhad Warmth",
+    taglineBanner: "Midnight Fog Special: Ginger-Cardamom Chai & Roasted Bun Maska",
+    greetingText: "Stay Warm While Building Your Next Big Venture",
+    accentTone: "crimson",
+    surfaceMode: "warm-paper",
+    buttonVariant: "tapri-3d",
+    motifLabel: "Ember Crimson \xB7 Roasted Walnut"
+  },
+  republic: {
+    presetKey: "republic",
+    name: "Tricolor Pride Edition",
+    taglineBanner: "Celebrating Indian Builders, Creators & Late-Night Hustlers",
+    greetingText: "Built in Indore, Collaborating Across India",
+    accentTone: "emerald",
+    surfaceMode: "warm-paper",
+    buttonVariant: "royal-bevel",
+    motifLabel: "Saffron \xB7 Emerald \xB7 Navy"
+  }
+};
+const PROFESSIONAL_FIELDS = [
+  "Education and Teaching",
+  "Business and Entrepreneurship",
+  "Marketing and Advertising",
+  "Technology and Software Development",
+  "Artificial Intelligence and Machine Learning",
+  "Research and Innovation",
+  "Creative Arts and Design",
+  "Content Creation",
+  "Healthcare Innovation",
+  "Finance and Accounting",
+  "Agriculture",
+  "Social Impact",
+  "Event Management",
+  "Architecture",
+  "Engineering",
+  "Science",
+  "Media and Entertainment",
+  "Sports",
+  "Environmental Projects",
+  "Other Professional Fields"
+];
+const AGREEMENT_TEMPLATE_SECTIONS = [
+  { key: "project_purpose", title: "1. Project Purpose & Scope", defaultText: "Defines the core deliverable, target milestone, and non-commercial/commercial intent agreed by all team members." },
+  { key: "project_ownership", title: "2. Project Ownership Structure", defaultText: "Ownership is shared transparently according to signed split declarations below; no unilateral 100% auto-claim applies." },
+  { key: "background_ip", title: "3. Background IP Protection", defaultText: "Pre-existing code, curriculum, datasets, or brand assets brought by a contributor remain strictly owned by that contributor." },
+  { key: "new_work_ip", title: "4. New Work & Joint IP Ownership", defaultText: "All new deliverables created during execution belong jointly to the project entity or designated license holders as specified." },
+  { key: "revenue_profit_share", title: "5. Revenue & Profit Sharing", defaultText: "Net revenue after documented expenses is distributed strictly according to the individually approved percentage table." },
+  { key: "role_deliverables", title: "6. Roles, Departments & Deliverables", defaultText: "Each department lead commits to clearly listed tasks, deadlines, and acceptance criteria inside the Project Control Room." },
+  { key: "time_commitment", title: "7. Time & Effort Commitment", defaultText: "Contributors state realistic weekly hours; missed milestones require advance notice to the team." },
+  { key: "voting_decision_rights", title: "8. Voting & Decision Rights", defaultText: "Major product pivots, licensing, and budget spends require majority weighted approval from active signed contributors." },
+  { key: "expense_reimbursement", title: "9. Expense Approval & Reimbursement", defaultText: "Only pre-approved out-of-pocket expenses with receipts are reimbursed before profit distribution." },
+  { key: "confidentiality", title: "10. Confidentiality & Trade Secrets", defaultText: "Unpublished prototypes, customer lists, and partner terms remain confidential during active execution." },
+  { key: "attribution_footprint", title: "11. Public Attribution & My Footprint", defaultText: "Every verified contributor earns permanent attribution on the completed project record and My Footprint portfolio." },
+  { key: "onboarding_new_members", title: "12. Onboarding New Contributors", defaultText: "Adding new members or reallocating shares triggers a new Agreement version requiring explicit approval." },
+  { key: "exit_removal", title: "13. Voluntary Exit & Inactivity Terms", defaultText: "Exiting members retain credit and pro-rata rights only for verified completed deliverables." },
+  { key: "non_compete_fairness", title: "14. Fair Collaboration & Non-Solicitation", defaultText: "Members agree not to clone active private team deliverables independently during execution." },
+  { key: "quality_review", title: "15. Deliverable Quality & Review", defaultText: "Milestones are marked complete only after peer verification in the Control Room." },
+  { key: "license_open_source", title: "16. Licensing & Commercialization", defaultText: "Commercial licensing or open-source release requires written consensus under versioned agreement." },
+  { key: "dispute_resolution", title: "17. Dispute Resolution & Mediation", defaultText: "Disagreements are resolved first via internal team mediation, then documented ITN arbitration review." },
+  { key: "governing_signatures", title: "18. Digital Acceptance & Governing Audit Trail", defaultText: "Agreement becomes binding only once every listed collaborator explicitly clicks Approve on the current version." }
+];
+const ADMIN_ROLES = [
+  "admin",
+  "owner",
+  "manager",
+  "kitchen_manager",
+  "chef",
+  "delivery_staff",
+  "accountant",
+  "support_agent"
+];
+function isAdminRole(role) {
+  return Boolean(role && ADMIN_ROLES.includes(role));
+}
+function hashPassword(password, existingSalt) {
+  const salt = existingSalt || crypto.randomBytes(16).toString("hex");
+  const passwordHash = crypto.scryptSync(password, salt, 64).toString("hex");
+  return { passwordHash, salt };
+}
+function verifyPassword(password, storedHash, salt) {
+  const derived = crypto.scryptSync(password, salt, 64);
+  const storedBuf = Buffer.from(storedHash, "hex");
+  if (derived.length !== storedBuf.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(derived, storedBuf);
+}
+function sanitizeUser(user) {
+  const { passwordHash: _ph, salt: _s, whatsappVerifyCode: _wc, ...publicUser } = user;
+  return publicUser;
+}
+const DATA_DIR = path.resolve(process.cwd(), "backend/data");
+const DB_FILE = path.join(DATA_DIR, "db.json");
+function minutesAgoIso(mins) {
+  return new Date(Date.now() - mins * 60 * 1e3).toISOString();
+}
+function createInitialSeed() {
+  const demoPassword = process.env.DEMO_SEED_PASSWORD || "Chai@2026";
+  const adminCreds = hashPassword(process.env.ADMIN_SEED_PASSWORD || "ItnAdmin@2026");
+  const rahulCreds = hashPassword(demoPassword);
+  const ananyaCreds = hashPassword(demoPassword);
+  const vikramCreds = hashPassword(demoPassword);
+  const chefCreds = hashPassword(demoPassword);
+  const agentCreds = hashPassword(demoPassword);
+  const users = [
+    {
+      id: "usr_admin_1",
+      fullName: "Aarav Joshi",
+      username: "admin",
+      email: "admin@chaipecharcha.in",
+      contactEmail: "ops@chaipecharcha.in",
+      phone: "9826000001",
+      role: "admin",
+      country: "India",
+      preferredLanguage: "Hindi / English",
+      location: "Vijay Nagar, Indore",
+      bio: "Operations Lead at Chai Pe Charcha \u2014 Powered by ITN. Overseeing kitchen dispatch, partner fleet, and community governance.",
+      education: "MBA Operations, Devi Ahilya Vishwavidyalaya",
+      professionalBackground: "Hospitality & Supply Chain Ops",
+      skills: ["Operations", "Supply Chain", "Finance", "Community Governance"],
+      interests: ["Late-Night Food Tech", "Youth Entrepreneurship"],
+      experience: "6 years managing cloud kitchens in Indore",
+      portfolioLinks: ["https://chaipecharcha.in"],
+      socialLinks: { linkedin: "aarav-itn" },
+      languages: ["Hindi", "English"],
+      followingIds: ["usr_rahul_1", "usr_ananya_1"],
+      connectedIds: ["usr_rahul_1", "usr_vikram_1"],
+      blockedIds: [],
+      referralCode: "ITNADMIN",
+      freeChaiCredits: 2,
+      walletDiscount: 0,
+      walletCoins: 120,
+      walletUpiId: "admin.wallet@chaipecharcha.in",
+      walletHistory: [
+        { id: "wl_0", amount: 120, reason: "ITN Ops Opening Bonus", at: minutesAgoIso(2e4) }
+      ],
+      phoneVerified: true,
+      penaltyPoints: 0,
+      codCancelCount: 0,
+      codBlocked: false,
+      prepaidOrdersSinceCodBlock: 0,
+      isBlocked: false,
+      isRestricted: false,
+      seenStoryIds: [],
+      createdAt: minutesAgoIso(4e4),
+      ...adminCreds
+    },
+    {
+      id: "usr_chef_1",
+      fullName: "Mahesh Kaka",
+      username: "maheshchef",
+      email: "maheshchef@chaipecharcha.in",
+      phone: "9826000002",
+      role: "kitchen_manager",
+      country: "India",
+      preferredLanguage: "Hindi",
+      location: "Bhawarkuan, Indore",
+      bio: "Master Chaiwala & KDS Kitchen Lead crafting signature kulhad ginger cardamom chai since 2019.",
+      education: "Culinary Craft & Hygiene Certification",
+      professionalBackground: "Beverage & Tapri Kitchen Operations",
+      skills: ["KDS Ops", "Recipe Standardization", "Inventory Control"],
+      interests: ["Spices", "Tea Blending"],
+      experience: "8 years",
+      portfolioLinks: [],
+      socialLinks: {},
+      languages: ["Hindi"],
+      followingIds: [],
+      connectedIds: [],
+      blockedIds: [],
+      referralCode: "KAKACHAI",
+      freeChaiCredits: 0,
+      walletDiscount: 0,
+      walletCoins: 40,
+      walletUpiId: "maheshchef.wallet@chaipecharcha.in",
+      walletHistory: [],
+      createdAt: minutesAgoIso(35e3),
+      ...chefCreds
+    },
+    {
+      id: "usr_agent_1",
+      fullName: "Priya Tiwari",
+      username: "priya.agent",
+      email: "priya.agent@chaipecharcha.in",
+      phone: "9826000009",
+      role: "support_agent",
+      country: "India",
+      preferredLanguage: "Hindi / English",
+      location: "Vijay Nagar, Indore",
+      bio: "Senior Customer Support Agent handling live night orders and customer care tickets.",
+      education: "B.Com Honours",
+      professionalBackground: "Customer Experience",
+      skills: ["Live Support", "Order Resolution"],
+      interests: ["Hospitality"],
+      experience: "3 years",
+      portfolioLinks: [],
+      socialLinks: {},
+      languages: ["Hindi", "English"],
+      followingIds: [],
+      connectedIds: [],
+      blockedIds: [],
+      referralCode: "PRIYASUP",
+      freeChaiCredits: 0,
+      walletDiscount: 0,
+      walletCoins: 20,
+      walletUpiId: "priya.agent.wallet@chaipecharcha.in",
+      walletHistory: [],
+      createdAt: minutesAgoIso(15e3),
+      ...agentCreds
+    },
+    {
+      id: "usr_rahul_1",
+      fullName: "Rahul Sharma",
+      username: "rahul",
+      email: "rahul@chaipecharcha.in",
+      phone: "9826011223",
+      role: "customer",
+      country: "India",
+      preferredLanguage: "Hindi / English",
+      location: "Bhawarkuan, Indore",
+      bio: "Educator & EdTech founder building vernacular competitive exam prep modules over midnight kulhad chai.",
+      education: "M.Sc. Physics, Holkar Science College",
+      professionalBackground: "Education and Teaching",
+      skills: ["Curriculum Design", "Hindi Pedagogy", "Public Speaking", "Mentoring"],
+      interests: ["Education and Teaching", "Social Impact", "Rural Literacy"],
+      experience: "4 years teaching STEM in Indore",
+      portfolioLinks: ["https://rahulnotes.in"],
+      socialLinks: { github: "rahul-indore" },
+      languages: ["Hindi", "English"],
+      followingIds: ["usr_ananya_1", "usr_vikram_1"],
+      connectedIds: ["usr_ananya_1"],
+      blockedIds: [],
+      referralCode: "RAHUL40",
+      freeChaiCredits: 1,
+      walletDiscount: 40,
+      walletCoins: 65,
+      walletUpiId: "rahul.wallet@chaipecharcha.in",
+      walletHistory: [
+        { id: "wl_1", amount: 40, reason: "2 Friends Referral Reward (2 Free Chais)", at: minutesAgoIso(2e3) },
+        { id: "wl_2", amount: 25, reason: "Cashback Bonus", at: minutesAgoIso(500) }
+      ],
+      createdAt: minutesAgoIso(25e3),
+      ...rahulCreds
+    },
+    {
+      id: "usr_ananya_1",
+      fullName: "Ananya Verma",
+      username: "ananya",
+      email: "ananya@chaipecharcha.in",
+      phone: "9826022334",
+      role: "customer",
+      country: "India",
+      preferredLanguage: "English / Hindi",
+      location: "Vijay Nagar, Indore",
+      bio: "Product Designer crafting clean mobile-first interfaces for grassroots Indian startups and social projects.",
+      education: "B.Des Visual Communication",
+      professionalBackground: "Creative Arts and Design",
+      skills: ["UI/UX Design", "Figma Systems", "Brand Identity", "User Research"],
+      interests: ["Creative Arts and Design", "Education and Teaching", "Environmental Projects"],
+      experience: "3.5 years product design",
+      portfolioLinks: ["https://ananyadesigns.example"],
+      socialLinks: { behance: "ananya-v" },
+      languages: ["English", "Hindi"],
+      followingIds: ["usr_rahul_1"],
+      connectedIds: ["usr_rahul_1", "usr_vikram_1"],
+      blockedIds: [],
+      referralCode: "ANANYA10",
+      freeChaiCredits: 0,
+      walletDiscount: 10,
+      walletCoins: 10,
+      walletUpiId: "ananya.wallet@chaipecharcha.in",
+      walletHistory: [
+        { id: "wl_3", amount: 10, reason: "Referral Welcome Coin Bonus", at: minutesAgoIso(2e3) }
+      ],
+      createdAt: minutesAgoIso(2e4),
+      ...ananyaCreds
+    },
+    {
+      id: "usr_vikram_1",
+      fullName: "Vikram Patidar",
+      username: "vikram",
+      email: "vikram@chaipecharcha.in",
+      phone: "9826033445",
+      role: "customer",
+      country: "India",
+      preferredLanguage: "Hindi / English",
+      location: "Palasia, Indore",
+      bio: "Full-stack TypeScript engineer & Agritech hobbyist. Always down for a midnight Sarafa chai sprint.",
+      education: "B.Tech CSE, SGSITS Indore",
+      professionalBackground: "Technology and Software Development",
+      skills: ["TypeScript", "React", "Node.js", "IoT Sensors", "API Architecture"],
+      interests: ["Technology and Software Development", "Agriculture", "Artificial Intelligence and Machine Learning"],
+      experience: "5 years software engineering",
+      portfolioLinks: ["https://github.com/vikram-sgsits"],
+      socialLinks: { github: "vikram-sgsits" },
+      languages: ["Hindi", "English"],
+      followingIds: ["usr_ananya_1"],
+      connectedIds: ["usr_ananya_1"],
+      blockedIds: [],
+      referralCode: "VIKRAM50",
+      freeChaiCredits: 0,
+      walletDiscount: 0,
+      walletCoins: 30,
+      walletUpiId: "vikram.wallet@chaipecharcha.in",
+      walletHistory: [
+        { id: "wl_4", amount: 30, reason: "Community Pitch Bonus", at: minutesAgoIso(1200) }
+      ],
+      phoneVerified: true,
+      penaltyPoints: 0,
+      codCancelCount: 0,
+      codBlocked: false,
+      prepaidOrdersSinceCodBlock: 0,
+      isBlocked: false,
+      isRestricted: false,
+      seenStoryIds: [],
+      createdAt: minutesAgoIso(18e3),
+      ...vikramCreds
+    }
+  ];
+  const heroSlides = [
+    {
+      id: "sld_1",
+      title: "Midnight Kulhad Chai & Founders Combo",
+      subtitle: "Steaming Malwa adrak chai + charcoal bun maska delivered across Indore from 10 PM to 4 AM.",
+      badgeText: "Tonight Special \xB7 10 PM \u2013 4 AM",
+      ctaLabel: "Order Tapri Combo",
+      ctaRoute: "#menu-catalog",
+      visualTheme: "charcha-combo",
+      sortOrder: 1,
+      active: true
+    },
+    {
+      id: "sld_2",
+      title: "Refer 2 Friends \u2192 Get 40 Wallet Coins (2 Free Chais!)",
+      subtitle: "Share your unique referral link. Two friends joining unlocks 40 instant wallet coins.",
+      badgeText: "Wallet & Rewards",
+      ctaLabel: "Copy Referral Link",
+      ctaRoute: "#refer-earn",
+      visualTheme: "kulhad-chai",
+      sortOrder: 2,
+      active: true
+    },
+    {
+      id: "sld_3",
+      title: "Open Community & 300-Char Idea Arena",
+      subtitle: "Talk openly with builders, pitch crisp ideas, upload snapshots, and form cross-skill teams.",
+      badgeText: "Sirf Charcha Nahi, Ab Kuch Karna Hai!",
+      ctaLabel: "Enter Charcha Hub",
+      ctaRoute: "/community",
+      visualTheme: "flask-chai",
+      sortOrder: 3,
+      active: true
+    }
+  ];
+  const musicLibrary = [
+    {
+      id: "trk_bw_1",
+      title: "Chaiyya Chaiyya Tapri Lo-Fi",
+      artist: "Bollywood Midnight Mix",
+      category: "Bollywood",
+      synthNotes: [392, 440, 493.88, 587.33, 493.88, 440],
+      durationSec: 45,
+      uploadedBy: "admin@chaipecharcha.in",
+      createdAt: minutesAgoIso(1e4)
+    },
+    {
+      id: "trk_bw_2",
+      title: "Ilahi Acoustic Unplugged",
+      artist: "Bollywood Acoustic",
+      category: "Bollywood",
+      synthNotes: [329.63, 392, 440, 523.25, 493.88, 392],
+      durationSec: 45,
+      uploadedBy: "admin@chaipecharcha.in",
+      createdAt: minutesAgoIso(9e3)
+    },
+    {
+      id: "trk_hw_1",
+      title: "Midnight City Synthwave",
+      artist: "Hollywood Chill",
+      category: "Hollywood",
+      synthNotes: [261.63, 329.63, 392, 523.25, 440, 349.23],
+      durationSec: 45,
+      uploadedBy: "admin@chaipecharcha.in",
+      createdAt: minutesAgoIso(8e3)
+    },
+    {
+      id: "trk_hw_2",
+      title: "Jingle Bell Tapri Lo-Fi",
+      artist: "Holiday Acoustic",
+      category: "Hollywood",
+      synthNotes: [659.25, 659.25, 659.25, 659.25, 783.99, 523.25, 587.33, 659.25],
+      durationSec: 45,
+      uploadedBy: "admin@chaipecharcha.in",
+      createdAt: minutesAgoIso(7e3)
+    }
+  ];
+  const menuItems = [
+    {
+      id: "item_chai_adrak",
+      sku: "ITN-CHAI-01",
+      name: "Indori Kulhad Adrak Chai",
+      category: "Signature Chai",
+      description: "Slow-brewed Assam CTC with freshly crushed Malwa ginger, green cardamom, and creamy buffalo milk in an earthy kulhad.",
+      price: 35,
+      foodCost: 11,
+      prepTimeMins: 7,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: true,
+      slotTags: ["22:00 - 23:00", "23:00 - 00:00", "00:00 - 01:00", "01:00 - 02:00", "02:00 - 03:00", "03:00 - 04:00"],
+      stockQty: 140,
+      visualKey: "kulhad-chai",
+      variants: [
+        { name: "Single Kulhad (150ml)", priceDelta: 0 },
+        { name: "Double Kadak (250ml)", priceDelta: 20 },
+        { name: "Tapri Flask (500ml)", priceDelta: 75 }
+      ],
+      addons: [
+        { name: "Extra Ginger Crush", price: 8 },
+        { name: "Saffron & Elaichi Boost", price: 15 },
+        { name: "Jaggery (Gud) Sweetener", price: 10 }
+      ]
+    },
+    {
+      id: "item_chai_kesar",
+      sku: "ITN-CHAI-02",
+      name: "Sarafa Kesar Masala Flask",
+      category: "Signature Chai",
+      description: "Thermal study-session flask packed with saffron threads, nutmeg, cinnamon, and roasted cloves. Stays piping hot 90 minutes.",
+      price: 129,
+      foodCost: 42,
+      prepTimeMins: 10,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: true,
+      slotTags: ["22:00 - 23:00", "23:00 - 00:00", "00:00 - 01:00", "01:00 - 02:00", "02:00 - 03:00"],
+      stockQty: 54,
+      visualKey: "flask-chai",
+      variants: [
+        { name: "4 Cups Flask (500ml)", priceDelta: 0 },
+        { name: "8 Cups Squad Flask (1L)", priceDelta: 100 }
+      ],
+      addons: [
+        { name: "4 Extra Clay Kulhads", price: 20 },
+        { name: "Sugar-Free Sachets Pack", price: 10 }
+      ]
+    },
+    {
+      id: "item_bun_maska",
+      sku: "ITN-SNK-01",
+      name: "Charcoal Roasted Bun Maska",
+      category: "Tapri Snacks",
+      description: "Pillow-soft sweet milk bun toasted crisp with Amul butter, cardamom dust, and optional spicy mint chutney.",
+      price: 55,
+      foodCost: 19,
+      prepTimeMins: 6,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: true,
+      slotTags: ["22:00 - 23:00", "23:00 - 00:00", "00:00 - 01:00", "01:00 - 02:00", "02:00 - 03:00", "03:00 - 04:00"],
+      stockQty: 75,
+      visualKey: "bun-maska",
+      variants: [
+        { name: "Classic Butter & Sugar", priceDelta: 0 },
+        { name: "Cheese & Chilli Flakes", priceDelta: 25 }
+      ],
+      addons: [
+        { name: "Extra Amul Butter Slab", price: 15 },
+        { name: "Jam Swirl", price: 12 }
+      ]
+    },
+    {
+      id: "item_indori_poha",
+      sku: "ITN-SNK-02",
+      name: "Midnight Indori Poha & Jeeravan",
+      category: "Indori Classics",
+      description: "Steamed fluffy poha finished with authentic Indori jeeravan masala, crisp Ratlami sev, pomegranate, and lemon.",
+      price: 69,
+      foodCost: 22,
+      prepTimeMins: 8,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: false,
+      slotTags: ["22:00 - 23:00", "23:00 - 00:00", "02:00 - 03:00", "03:00 - 04:00"],
+      stockQty: 62,
+      visualKey: "indori-poha",
+      variants: [
+        { name: "Regular Bowl", priceDelta: 0 },
+        { name: "Usal + Sev Loaded", priceDelta: 30 }
+      ],
+      addons: [
+        { name: "Extra Ratlami Sev Cup", price: 15 },
+        { name: "Crispy Jalebi (2 pcs)", price: 35 }
+      ]
+    },
+    {
+      id: "item_maggi_tapri",
+      sku: "ITN-SNK-03",
+      name: "Bhawarkuan Hostel Tadka Maggi",
+      category: "Late-Night Bowls",
+      description: "Double-masala soupy noodles tossed with butter, green peas, charred onions, and extra chilli garlic tadka.",
+      price: 79,
+      foodCost: 26,
+      prepTimeMins: 9,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: true,
+      slotTags: ["23:00 - 00:00", "00:00 - 01:00", "01:00 - 02:00", "02:00 - 03:00", "03:00 - 04:00"],
+      stockQty: 88,
+      visualKey: "tadka-maggi",
+      variants: [
+        { name: "Classic Veg Tadka", priceDelta: 0 },
+        { name: "Molten Cheese Burst", priceDelta: 30 }
+      ],
+      addons: [
+        { name: "Roasted Garlic Tadka", price: 15 },
+        { name: "Extra Cheese Slice", price: 20 }
+      ]
+    },
+    {
+      id: "item_combo_charcha",
+      sku: "ITN-CMB-01",
+      name: "Charcha Founders Combo (2 Chai + 2 Bun Maska)",
+      category: "Squad Combos",
+      description: "Built for late-night whiteboarding sessions: 2 double kadak kulhad chais paired with 2 roasted bun maskas.",
+      price: 165,
+      foodCost: 58,
+      prepTimeMins: 11,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: true,
+      slotTags: ["22:00 - 23:00", "23:00 - 00:00", "00:00 - 01:00", "01:00 - 02:00", "02:00 - 03:00", "03:00 - 04:00"],
+      stockQty: 45,
+      visualKey: "charcha-combo",
+      variants: [
+        { name: "2 Adrak Chai + 2 Classic Bun", priceDelta: 0 },
+        { name: "Upgrade to Kesar Chai", priceDelta: 35 }
+      ],
+      addons: [{ name: "Add 2 Punjabi Samosas", price: 50 }]
+    },
+    {
+      id: "item_samosa_chutney",
+      sku: "ITN-SNK-04",
+      name: "Crispy Hing Samosa Duo",
+      category: "Tapri Snacks",
+      description: "Flaky golden crust stuffed with spiced Malwa potatoes, roasted coriander seeds, and tamarind-mint chutneys.",
+      price: 49,
+      foodCost: 15,
+      prepTimeMins: 7,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: false,
+      slotTags: ["22:00 - 23:00", "23:00 - 00:00", "00:00 - 01:00", "01:00 - 02:00"],
+      stockQty: 90,
+      visualKey: "samosa-duo",
+      variants: [
+        { name: "2 Pieces Plate", priceDelta: 0 },
+        { name: "4 Pieces Squad Box", priceDelta: 45 }
+      ],
+      addons: [{ name: "Dahi Sev Topping", price: 20 }]
+    },
+    {
+      id: "item_cold_coffee",
+      sku: "ITN-BEV-03",
+      name: "Midnight Hazelnut Cold Brew",
+      category: "Cold Brews",
+      description: "Velvety thick cold coffee blended with dark cocoa and toasted hazelnut for all-night coding sprints.",
+      price: 115,
+      foodCost: 34,
+      prepTimeMins: 6,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: false,
+      slotTags: ["22:00 - 23:00", "23:00 - 00:00", "00:00 - 01:00", "01:00 - 02:00", "02:00 - 03:00"],
+      stockQty: 40,
+      visualKey: "cold-coffee",
+      variants: [
+        { name: "300ml Glass Bottle", priceDelta: 0 },
+        { name: "Extra Espresso Shot", priceDelta: 30 }
+      ],
+      addons: [{ name: "Vanilla Ice Cream Scoop", price: 25 }]
+    }
+  ];
+  const suppliers = [
+    {
+      id: "sup_1",
+      name: "Malwa Dairy & Farm Collective",
+      contactPerson: "Suresh Patidar",
+      phone: "9826111222",
+      category: "Milk & Butter",
+      paymentTerms: "Weekly Net 7",
+      outstandingAmount: 4200
+    },
+    {
+      id: "sup_2",
+      name: "Assam Gold Leaf Traders Indore",
+      contactPerson: "Karan Agrawal",
+      phone: "9826222333",
+      category: "Tea & Spices",
+      paymentTerms: "Net 15",
+      outstandingAmount: 1850
+    },
+    {
+      id: "sup_3",
+      name: "Kumhar Pottery & Kulhad Guild",
+      contactPerson: "Ramesh Prajapat",
+      phone: "9826333444",
+      category: "Clay Kulhads & Packaging",
+      paymentTerms: "On Delivery",
+      outstandingAmount: 0
+    }
+  ];
+  const ingredients = [
+    { id: "ing_milk", name: "Full Cream Buffalo Milk", unit: "L", stockQty: 48, reorderLevel: 15, costPerUnit: 64, supplierId: "sup_1" },
+    { id: "ing_tea", name: "Assam CTC Premium Leaf", unit: "kg", stockQty: 14, reorderLevel: 4, costPerUnit: 380, supplierId: "sup_2" },
+    { id: "ing_ginger", name: "Fresh Malwa Ginger", unit: "kg", stockQty: 6.5, reorderLevel: 2, costPerUnit: 120, supplierId: "sup_2" },
+    { id: "ing_kulhad", name: "Baked Clay Kulhads (150ml)", unit: "pcs", stockQty: 420, reorderLevel: 100, costPerUnit: 3.5, supplierId: "sup_3" },
+    { id: "ing_bun", name: "Sweet Milk Buns", unit: "pcs", stockQty: 84, reorderLevel: 25, costPerUnit: 12, supplierId: "sup_1" },
+    { id: "ing_butter", name: "Salted Table Butter", unit: "kg", stockQty: 5.2, reorderLevel: 1.5, costPerUnit: 520, supplierId: "sup_1" },
+    { id: "ing_poha", name: "Indori Thick Poha", unit: "kg", stockQty: 18, reorderLevel: 5, costPerUnit: 58, supplierId: "sup_2" }
+  ];
+  const recipes = [
+    {
+      menuItemId: "item_chai_adrak",
+      items: [
+        { ingredientId: "ing_milk", qtyUsed: 0.12 },
+        { ingredientId: "ing_tea", qtyUsed: 0.012 },
+        { ingredientId: "ing_ginger", qtyUsed: 0.01 },
+        { ingredientId: "ing_kulhad", qtyUsed: 1 }
+      ]
+    },
+    {
+      menuItemId: "item_bun_maska",
+      items: [
+        { ingredientId: "ing_bun", qtyUsed: 1 },
+        { ingredientId: "ing_butter", qtyUsed: 0.025 }
+      ]
+    },
+    {
+      menuItemId: "item_indori_poha",
+      items: [{ ingredientId: "ing_poha", qtyUsed: 0.18 }]
+    }
+  ];
+  const deliveryPartners = [
+    {
+      id: "dp_1",
+      name: "Deepak Solanki",
+      phone: "9981001122",
+      upiId: "deepak.solanki@okicici",
+      vehicleNumber: "MP09-QR-4412",
+      zone: "Vijay Nagar / LIG",
+      isOnline: true,
+      activeOrderIds: ["ord_live_3"],
+      totalDeliveries: 142,
+      totalEarnings: 14850,
+      codCashHeld: 340,
+      codUpiCollected: 190,
+      rating: 4.9,
+      joinedAt: minutesAgoIso(3e4)
+    },
+    {
+      id: "dp_2",
+      name: "Arjun Chouhan",
+      phone: "9981003344",
+      upiId: "arjun.chouhan@okaxis",
+      vehicleNumber: "MP09-AB-7820",
+      zone: "Bhawarkuan / Geeta Bhawan",
+      isOnline: true,
+      activeOrderIds: [],
+      totalDeliveries: 98,
+      totalEarnings: 10240,
+      codCashHeld: 210,
+      codUpiCollected: 0,
+      rating: 4.8,
+      joinedAt: minutesAgoIso(22e3)
+    },
+    {
+      id: "dp_3",
+      name: "Sohail Khan",
+      phone: "9981005566",
+      upiId: "sohail.khan@ybl",
+      vehicleNumber: "MP09-MN-1904",
+      zone: "Sarafa / Palasia",
+      isOnline: false,
+      activeOrderIds: [],
+      totalDeliveries: 76,
+      totalEarnings: 7920,
+      codCashHeld: 0,
+      codUpiCollected: 0,
+      rating: 4.7,
+      joinedAt: minutesAgoIso(18e3)
+    }
+  ];
+  const orders = [
+    {
+      id: "ord_live_1",
+      orderNumber: "ITN-2041",
+      userId: "usr_rahul_1",
+      customerName: "Rahul Sharma",
+      customerEmail: "rahul@chaipecharcha.in",
+      customerPhone: "9826011223",
+      area: "Bhawarkuan",
+      address: "Hostel Block B-204, Near Vishnupuri iBus Stop",
+      landmark: "Opposite Holkar Science Gate",
+      items: [
+        {
+          menuItemId: "item_combo_charcha",
+          sku: "ITN-CMB-01",
+          name: "Charcha Founders Combo (2 Chai + 2 Bun Maska)",
+          variantName: "2 Adrak Chai + 2 Classic Bun",
+          addonNames: ["Add 2 Punjabi Samosas"],
+          qty: 1,
+          unitPrice: 215,
+          lineTotal: 215
+        }
+      ],
+      subtotal: 215,
+      discountAmount: 20,
+      couponCode: "NIGHT20",
+      deliveryFee: 20,
+      tipAmount: 10,
+      totalAmount: 225,
+      paymentMethod: "UPI",
+      utrNumber: "434890128734",
+      paymentStatus: "Pending",
+      status: "New",
+      deliveryStage: "Unassigned",
+      etaMins: 24,
+      prepExtraMins: 0,
+      createdAt: minutesAgoIso(4),
+      updatedAt: minutesAgoIso(4),
+      statusHistory: [{ status: "New", at: minutesAgoIso(4), note: "Order placed via Storefront UPI" }]
+    },
+    {
+      id: "ord_live_2",
+      orderNumber: "ITN-2040",
+      userId: "usr_ananya_1",
+      customerName: "Ananya Verma",
+      customerEmail: "ananya@chaipecharcha.in",
+      customerPhone: "9826022334",
+      area: "Vijay Nagar",
+      address: "Flat 402, Brilliant Sapphire Residency, Scheme 54",
+      landmark: "Near Meghdoot Garden",
+      items: [
+        {
+          menuItemId: "item_chai_kesar",
+          sku: "ITN-CHAI-02",
+          name: "Sarafa Kesar Masala Flask",
+          variantName: "4 Cups Flask (500ml)",
+          addonNames: ["4 Extra Clay Kulhads"],
+          qty: 1,
+          unitPrice: 149,
+          lineTotal: 149
+        },
+        {
+          menuItemId: "item_bun_maska",
+          sku: "ITN-SNK-01",
+          name: "Charcoal Roasted Bun Maska",
+          variantName: "Classic Butter & Sugar",
+          addonNames: [],
+          qty: 1,
+          unitPrice: 55,
+          lineTotal: 55
+        }
+      ],
+      subtotal: 204,
+      discountAmount: 0,
+      deliveryFee: 20,
+      tipAmount: 20,
+      totalAmount: 244,
+      paymentMethod: "UPI",
+      utrNumber: "434890099112",
+      paymentStatus: "Verified",
+      status: "Preparing",
+      deliveryStage: "Unassigned",
+      etaMins: 16,
+      prepExtraMins: 0,
+      createdAt: minutesAgoIso(12),
+      updatedAt: minutesAgoIso(7),
+      statusHistory: [
+        { status: "New", at: minutesAgoIso(12) },
+        { status: "Accepted", at: minutesAgoIso(10), note: "UPI UTR verified by Ops" },
+        { status: "Preparing", at: minutesAgoIso(7), note: "Brewing flask in kitchen" }
+      ]
+    },
+    {
+      id: "ord_live_3",
+      orderNumber: "ITN-2039",
+      userId: "usr_vikram_1",
+      customerName: "Vikram Patidar",
+      customerEmail: "vikram@chaipecharcha.in",
+      customerPhone: "9826033445",
+      area: "Palasia",
+      address: "301, Saket Studio Workspace, Old Palasia",
+      landmark: "Above 56 Dukaan Lane",
+      items: [
+        {
+          menuItemId: "item_maggi_tapri",
+          sku: "ITN-SNK-03",
+          name: "Bhawarkuan Hostel Tadka Maggi",
+          variantName: "Molten Cheese Burst",
+          addonNames: [],
+          qty: 2,
+          unitPrice: 109,
+          lineTotal: 218
+        },
+        {
+          menuItemId: "item_chai_adrak",
+          sku: "ITN-CHAI-01",
+          name: "Indori Kulhad Adrak Chai",
+          variantName: "Double Kadak (250ml)",
+          addonNames: [],
+          qty: 2,
+          unitPrice: 55,
+          lineTotal: 110
+        }
+      ],
+      subtotal: 328,
+      discountAmount: 0,
+      deliveryFee: 0,
+      tipAmount: 10,
+      totalAmount: 338,
+      paymentMethod: "COD",
+      paymentStatus: "COD_Due",
+      status: "Out for Delivery",
+      kitchenDispatched: true,
+      kitchenDispatchedAt: minutesAgoIso(9),
+      deliveryStage: "PickedUp",
+      deliveryPartnerId: "dp_1",
+      deliveryPartnerName: "Deepak Solanki",
+      etaMins: 9,
+      prepExtraMins: 0,
+      createdAt: minutesAgoIso(24),
+      updatedAt: minutesAgoIso(5),
+      statusHistory: [
+        { status: "New", at: minutesAgoIso(24) },
+        { status: "Preparing", at: minutesAgoIso(18) },
+        { status: "Ready", at: minutesAgoIso(9) },
+        { status: "Out for Delivery", at: minutesAgoIso(5), note: "Picked up by Deepak Solanki" }
+      ]
+    },
+    {
+      id: "ord_past_1",
+      orderNumber: "ITN-2034",
+      userId: "usr_rahul_1",
+      customerName: "Rahul Sharma",
+      customerEmail: "rahul@chaipecharcha.in",
+      customerPhone: "9826011223",
+      area: "Bhawarkuan",
+      address: "Hostel Block B-204, Near Vishnupuri iBus Stop",
+      items: [
+        {
+          menuItemId: "item_indori_poha",
+          sku: "ITN-SNK-02",
+          name: "Midnight Indori Poha & Jeeravan",
+          variantName: "Usal + Sev Loaded",
+          addonNames: ["Crispy Jalebi (2 pcs)"],
+          qty: 2,
+          unitPrice: 134,
+          lineTotal: 268
+        }
+      ],
+      subtotal: 268,
+      discountAmount: 40,
+      couponCode: "CHAI40",
+      deliveryFee: 20,
+      tipAmount: 0,
+      totalAmount: 248,
+      paymentMethod: "UPI",
+      utrNumber: "434887654321",
+      paymentStatus: "Verified",
+      status: "Delivered",
+      deliveryStage: "Delivered",
+      deliveryPartnerId: "dp_2",
+      deliveryPartnerName: "Arjun Chouhan",
+      etaMins: 0,
+      prepExtraMins: 0,
+      createdAt: minutesAgoIso(1440),
+      updatedAt: minutesAgoIso(1412),
+      statusHistory: [
+        { status: "New", at: minutesAgoIso(1440) },
+        { status: "Delivered", at: minutesAgoIso(1412), note: "Delivered hot in 28 mins" }
+      ]
+    }
+  ];
+  const deliveryNotices = [
+    {
+      id: "dn_1",
+      title: "Bhawarkuan Rain Surge Bonus",
+      message: "Extra \u20B915 per delivered flask order in Bhawarkuan & Geeta Bhawan between 12:00 AM and 3:00 AM.",
+      priority: "urgent",
+      createdAt: minutesAgoIso(180),
+      createdBy: "Aarav Joshi (Ops)"
+    },
+    {
+      id: "dn_2",
+      title: "Thermal Bag Seal Reminder",
+      message: "Always verify clay kulhad sleeve bubble-wrap before tapping Picked Up on KDS dispatch.",
+      priority: "normal",
+      createdAt: minutesAgoIso(720),
+      createdBy: "Mahesh Kaka (Kitchen)"
+    }
+  ];
+  const coupons = [
+    {
+      id: "cpn_1",
+      code: "NIGHT20",
+      title: "Late Night \u20B920 Flat Off",
+      type: "FLAT",
+      value: 20,
+      minSubtotal: 140,
+      maxDiscount: 20,
+      applicableSkus: [],
+      termsAndConditions: "Valid on orders \u20B9140+ between 10 PM and 4 AM. Cannot be clubbed with wallet coins.",
+      oneTimePerUser: false,
+      usedByUserIds: [],
+      active: true,
+      expiresAt: "2027-12-31"
+    },
+    {
+      id: "cpn_2",
+      code: "TAPRI15",
+      title: "15% Off Squad Orders",
+      type: "PERCENTAGE",
+      value: 15,
+      minSubtotal: 200,
+      maxDiscount: 60,
+      applicableSkus: [],
+      termsAndConditions: "1-time per user. Maximum discount \u20B960 on subtotal \u20B9200+.",
+      oneTimePerUser: true,
+      usedByUserIds: [],
+      active: true,
+      expiresAt: "2027-12-31"
+    },
+    {
+      id: "cpn_3",
+      code: "FLASK30",
+      title: "\u20B930 Off Kesar Masala Flask",
+      type: "ITEM_WISE",
+      value: 30,
+      minSubtotal: 120,
+      maxDiscount: 30,
+      applicableSkus: ["ITN-CHAI-02", "ITN-CMB-01"],
+      termsAndConditions: "Applicable strictly on Sarafa Kesar Masala Flask & Charcha Founders Combo.",
+      oneTimePerUser: false,
+      usedByUserIds: [],
+      active: true,
+      expiresAt: "2027-12-31"
+    },
+    {
+      id: "cpn_4",
+      code: "CHASHBACK25",
+      title: "25 Wallet Coins Cashback",
+      type: "CASHBACK",
+      value: 25,
+      minSubtotal: 150,
+      maxDiscount: 25,
+      applicableSkus: [],
+      termsAndConditions: "Credits 25 Wallet Coins directly into your @chaipecharcha.in Wallet upon order checkout.",
+      oneTimePerUser: false,
+      usedByUserIds: [],
+      active: true,
+      expiresAt: "2027-12-31"
+    }
+  ];
+  const expenses = [
+    {
+      id: "exp_1",
+      title: "Buffalo Milk Morning Batch (60L)",
+      category: "Raw Ingredients",
+      amount: 3840,
+      paymentMode: "UPI",
+      date: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
+      note: "Paid to Malwa Dairy",
+      recordedBy: "Aarav Joshi"
+    },
+    {
+      id: "exp_2",
+      title: "Clay Kulhads Crate (500 pcs)",
+      category: "Packaging",
+      amount: 1750,
+      paymentMode: "Cash",
+      date: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
+      note: "Delivered to Vijay Nagar Hub",
+      recordedBy: "Mahesh Kaka"
+    },
+    {
+      id: "exp_3",
+      title: "Rider Fuel & Night Allowance",
+      category: "Delivery Payouts",
+      amount: 950,
+      paymentMode: "Bank Transfer",
+      date: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
+      note: "Weekly fuel advance",
+      recordedBy: "Aarav Joshi"
+    }
+  ];
+  const stories = [
+    {
+      id: "st_1",
+      title: "1:30 AM Adrak Boil at Vijay Nagar",
+      caption: "Fresh Malwa ginger crushed for the midnight coding wave. Come join the charcha!",
+      overlayText: "Midnight Kulhad Steam",
+      mediaType: "illustration",
+      visualTheme: "kulhad",
+      musicTrackId: "trk_bw_1",
+      musicTitle: "Chaiyya Chaiyya Tapri Lo-Fi",
+      musicArtist: "Bollywood Midnight Mix",
+      audioClipStartSec: 15,
+      audioClipEndSec: 45,
+      zoomLevel: 1.05,
+      panX: 0,
+      panY: 0,
+      authorName: "Mahesh Kaka",
+      authorHandle: "maheshchef@chaipecharcha.in",
+      likes: [
+        { userId: "usr_rahul_1", userName: "Rahul Sharma", userEmail: "rahul@chaipecharcha.in", at: minutesAgoIso(40) },
+        { userId: "usr_ananya_1", userName: "Ananya Verma", userEmail: "ananya@chaipecharcha.in", at: minutesAgoIso(22) }
+      ],
+      createdAt: minutesAgoIso(95)
+    },
+    {
+      id: "st_2",
+      title: "Bhawarkuan Study Squad Flasks",
+      caption: "4 flasks dispatched to Holkar & DAVV hostels in the last 30 mins. Free delivery above \u20B9299.",
+      overlayText: "Hostel Flask Drop",
+      mediaType: "illustration",
+      visualTheme: "night",
+      musicTrackId: "trk_hw_1",
+      musicTitle: "Midnight City Synthwave",
+      musicArtist: "Hollywood Chill",
+      audioClipStartSec: 5,
+      audioClipEndSec: 35,
+      zoomLevel: 1,
+      panX: 0,
+      panY: 0,
+      authorName: "Aarav Joshi",
+      authorHandle: "admin@chaipecharcha.in",
+      likes: [
+        { userId: "usr_vikram_1", userName: "Vikram Patidar", userEmail: "vikram@chaipecharcha.in", at: minutesAgoIso(12) }
+      ],
+      createdAt: minutesAgoIso(150)
+    },
+    {
+      id: "st_3",
+      title: "Idea Arena Pitch Night",
+      caption: "Got a startup, EdTech, or agritech idea? Share it in Chai Pe Charcha & find your co-builder.",
+      overlayText: "Sirf Charcha Nahi!",
+      mediaType: "illustration",
+      visualTheme: "charcha",
+      musicTrackId: "trk_bw_2",
+      musicTitle: "Ilahi Acoustic Unplugged",
+      musicArtist: "Bollywood Acoustic",
+      audioClipStartSec: 20,
+      audioClipEndSec: 50,
+      zoomLevel: 1,
+      panX: 0,
+      panY: 0,
+      authorName: "Ananya Verma",
+      authorHandle: "ananya@chaipecharcha.in",
+      likes: [],
+      createdAt: minutesAgoIso(240)
+    }
+  ];
+  const banners = [
+    {
+      id: "ban_1",
+      title: "Refer 2 Friends \u2192 40 Wallet Coins (2 Free Chais!)",
+      subtitle: "Your friend gets \u20B910 instant bonus. When 2 friends order, 40 coins credit straight to your Wallet.",
+      ctaLabel: "Copy Referral Link",
+      ctaRoute: "#refer-earn",
+      badgeText: "Tapri Rewards",
+      active: true
+    },
+    {
+      id: "ban_2",
+      title: "Sirf Charcha Nahi, Ab Kuch Karna Hai!",
+      subtitle: "Talk openly in Community, drop 300-char ideas in the Arena, and lock IP agreements.",
+      ctaLabel: "Enter Open Community",
+      ctaRoute: "/community",
+      badgeText: "ITN Hub",
+      active: true
+    }
+  ];
+  const supportTickets = [
+    {
+      id: "tkt_1",
+      ticketNumber: "SUP-881",
+      userId: "usr_rahul_1",
+      customerName: "Rahul Sharma",
+      customerPhone: "9826011223",
+      customerEmail: "rahul@chaipecharcha.in",
+      subject: "Extra kulhads for hostel order ITN-2041",
+      orderId: "ITN-2041",
+      assignedAgentId: "usr_agent_1",
+      assignedAgentName: "Priya Tiwari",
+      status: "Open",
+      messages: [
+        {
+          id: "m_1",
+          sender: "customer",
+          senderName: "Rahul Sharma",
+          text: "Hi team, please pack 2 extra cardboard sleeves if possible for order ITN-2041!",
+          at: minutesAgoIso(3)
+        }
+      ],
+      createdAt: minutesAgoIso(3),
+      updatedAt: minutesAgoIso(3)
+    }
+  ];
+  const communityPosts = [
+    {
+      id: "post_1",
+      authorId: "usr_rahul_1",
+      authorName: "Rahul Sharma",
+      authorHandle: "rahul@chaipecharcha.in",
+      category: "Education and Teaching",
+      title: "Why Hindi-medium STEM students drop out in Semester 1 \u2014 and how micro-audio explainers fix it",
+      body: "Over 60% of first-year B.Sc. students in MP struggle not with concepts, but sudden English technical jargon. We are piloting 3-minute bilingual audio explainers paired with visual flashcards. Looking for a React Native developer and illustrator!",
+      visualTag: "EdTech \xB7 Bilingual Audio",
+      likes: ["usr_ananya_1", "usr_vikram_1"],
+      savedBy: ["usr_ananya_1"],
+      comments: [
+        {
+          id: "c_1",
+          authorName: "Vikram Patidar",
+          authorHandle: "vikram@chaipecharcha.in",
+          text: "Count me in for offline caching + lightweight audio player architecture!",
+          at: minutesAgoIso(65)
+        }
+      ],
+      reports: [],
+      createdAt: minutesAgoIso(190)
+    },
+    {
+      id: "post_2",
+      authorId: "usr_ananya_1",
+      authorName: "Ananya Verma",
+      authorHandle: "ananya@chaipecharcha.in",
+      category: "Environmental Projects",
+      title: "Zero-plastic Kulhad Return & Bio-Compost Loop for Indore Night Stalls",
+      body: "Every night thousands of clay kulhads end up crushed in regular bins. What if riders collect rinsed clay pieces for local nursery pots & vermicompost?",
+      visualTag: "Sustainability \xB7 Indore",
+      likes: ["usr_rahul_1"],
+      savedBy: [],
+      comments: [],
+      reports: [],
+      createdAt: minutesAgoIso(320)
+    }
+  ];
+  const ideas = [
+    {
+      id: "idea_1",
+      authorId: "usr_rahul_1",
+      authorName: "Rahul Sharma",
+      authorHandle: "rahul@chaipecharcha.in",
+      title: "Bolti Kitab \u2014 Offline Bilingual STEM Audio Lab",
+      shortDescription: "3-minute Hinglish concept capsules synced with college syllabi that work completely offline for Tier-2 hostel students.",
+      detailedDescription: "Students in Bhawarkuan hostels and rural districts need concise, relatable Hindi-English bridges for Physics, Chemistry, and Coding.",
+      category: "Education and Teaching",
+      problemStatement: "Sudden language shift from Hindi school medium to English college textbooks causes high failure rates.",
+      proposedSolution: "Peer-reviewed 3-minute audio cards + interactive diagrams packaged in a progressive web/mobile app.",
+      expectedImpact: "Reach 5,000+ MP college students within 6 months.",
+      requiredSkills: ["TypeScript", "UI/UX Design", "Hindi Pedagogy", "Audio Editing"],
+      estimatedBudget: "\u20B915,000 initial cloud & mic kit",
+      expectedTimeline: "8 Weeks to Pilot Launch",
+      collaborationRequired: true,
+      visibility: "Public",
+      status: "Approved for Collaboration",
+      votes: ["usr_ananya_1", "usr_vikram_1", "usr_admin_1"],
+      reviews: [
+        {
+          id: "rev_1",
+          reviewerName: "Vikram Patidar",
+          reviewerHandle: "vikram@chaipecharcha.in",
+          feasibilityScore: 9,
+          clarityScore: 9,
+          impactScore: 10,
+          note: "Audio compression + IndexedDB offline sync is very feasible in 6 weeks.",
+          at: minutesAgoIso(400)
+        }
+      ],
+      comments: [
+        {
+          id: "ic_1",
+          authorName: "Ananya Verma",
+          authorHandle: "ananya@chaipecharcha.in",
+          text: "I can craft the flashcard visual language and onboarding flow.",
+          at: minutesAgoIso(380)
+        }
+      ],
+      linkedProjectId: "proj_1",
+      createdAt: minutesAgoIso(1200)
+    },
+    {
+      id: "idea_2",
+      authorId: "usr_vikram_1",
+      authorName: "Vikram Patidar",
+      authorHandle: "vikram@chaipecharcha.in",
+      title: "MandiPulse \u2014 Malwa Cold-Storage Alert Network",
+      shortDescription: "WhatsApp & voice-first cold storage slot booking with real-time Malwa mandi rate alerts for onion and potato farmers.",
+      detailedDescription: "Small farmers near Indore & Dewas lose 18% of produce waiting for middlemen quotes.",
+      category: "Agriculture",
+      problemStatement: "Lack of transparent per-quintal cold storage availability and distress selling.",
+      proposedSolution: "Voice-assisted slot booking + live mandi trend tracker.",
+      expectedImpact: "Save \u20B912,000/acre per harvest season.",
+      requiredSkills: ["Agriculture", "Node.js", "Voice UI", "Finance and Accounting"],
+      estimatedBudget: "\u20B925,000 pilot",
+      expectedTimeline: "12 Weeks",
+      collaborationRequired: true,
+      visibility: "Public",
+      status: "Under Review",
+      votes: ["usr_rahul_1"],
+      reviews: [],
+      comments: [],
+      createdAt: minutesAgoIso(600)
+    }
+  ];
+  const projects = [
+    {
+      id: "proj_1",
+      ideaId: "idea_1",
+      title: "Bolti Kitab \u2014 Offline Bilingual STEM Lab",
+      summary: "Active cross-department build combining Education pedagogy, UI/UX design, and React offline audio architecture.",
+      category: "Education and Teaching",
+      ownerId: "usr_rahul_1",
+      ownerHandle: "rahul@chaipecharcha.in",
+      isOpenLoop: true,
+      isFeatured: true,
+      isPaused: false,
+      stepTarget: 6,
+      views: 124,
+      bookmarkedBy: ["usr_ananya_1"],
+      subscribedBy: ["usr_rahul_1", "usr_vikram_1"],
+      steps: [
+        {
+          id: "step_1",
+          stepNumber: 1,
+          authorId: "usr_rahul_1",
+          authorName: "Rahul Sharma",
+          authorHandle: "rahul@chaipecharcha.in",
+          text: "Scripted and peer-reviewed 12 Electrostatics & Kinematics bilingual 3-minute audio lessons for Semester-1 B.Sc. students.",
+          helpfulUserIds: ["usr_ananya_1", "usr_vikram_1"],
+          createdAt: minutesAgoIso(700)
+        },
+        {
+          id: "step_2",
+          stepNumber: 2,
+          authorId: "usr_ananya_1",
+          authorName: "Ananya Verma",
+          authorHandle: "ananya@chaipecharcha.in",
+          text: "Designed high-contrast offline flashcard & waveform audio player screens tailored for low-end Android screens.",
+          helpfulUserIds: ["usr_rahul_1"],
+          createdAt: minutesAgoIso(520)
+        },
+        {
+          id: "step_3",
+          stepNumber: 3,
+          authorId: "usr_vikram_1",
+          authorName: "Vikram Patidar",
+          authorHandle: "vikram@chaipecharcha.in",
+          text: "Built IndexedDB offline pack compression prototype cutting audio bundle size by 58% over 2G hostel Wi-Fi.",
+          helpfulUserIds: ["usr_rahul_1", "usr_ananya_1"],
+          createdAt: minutesAgoIso(310)
+        }
+      ],
+      neededSkills: ["Marketing & Growth", "Audio Editing"],
+      completedSummary: "Completed 12 Physics script drafts and initial wireframes.",
+      remainingTasksSummary: "Need Audio Engine integration and Campus Ambassador launch plan.",
+      status: "Open Loop",
+      members: [
+        {
+          userId: "usr_rahul_1",
+          name: "Rahul Sharma",
+          handle: "rahul@chaipecharcha.in",
+          roleTitle: "Curriculum & Content Lead",
+          department: "Education & Content",
+          skills: ["Curriculum Design", "Hindi Pedagogy"],
+          contributionScore: 45,
+          joinedAt: minutesAgoIso(900)
+        },
+        {
+          userId: "usr_ananya_1",
+          name: "Ananya Verma",
+          handle: "ananya@chaipecharcha.in",
+          roleTitle: "Product Design Lead",
+          department: "Creative & Design",
+          skills: ["UI/UX Design", "Brand Identity"],
+          contributionScore: 30,
+          joinedAt: minutesAgoIso(850)
+        },
+        {
+          userId: "usr_vikram_1",
+          name: "Vikram Patidar",
+          handle: "vikram@chaipecharcha.in",
+          roleTitle: "Platform Architect",
+          department: "Technology & Software",
+          skills: ["TypeScript", "React", "API Architecture"],
+          contributionScore: 25,
+          joinedAt: minutesAgoIso(800)
+        }
+      ],
+      tasks: [
+        {
+          id: "tsk_1",
+          title: "Record first 10 Electrostatics Hinglish scripts",
+          department: "Education & Content",
+          assigneeHandle: "rahul@chaipecharcha.in",
+          status: "Done",
+          dueDate: "2026-12-20",
+          deliverableNote: "10 verified scripts uploaded"
+        },
+        {
+          id: "tsk_2",
+          title: "Design offline audio card player UI",
+          department: "Creative & Design",
+          assigneeHandle: "ananya@chaipecharcha.in",
+          status: "In Progress",
+          dueDate: "2026-12-24"
+        },
+        {
+          id: "tsk_3",
+          title: "Implement IndexedDB audio pack caching",
+          department: "Technology & Software",
+          assigneeHandle: "vikram@chaipecharcha.in",
+          status: "Open",
+          dueDate: "2026-12-28"
+        }
+      ],
+      milestones: [
+        { id: "ms_1", title: "10 Pilot Capsules Scripted & Reviewed", targetDate: "2026-12-20", completed: true },
+        { id: "ms_2", title: "Offline Web Player Alpha with 50 Students", targetDate: "2027-01-10", completed: false }
+      ],
+      discussions: [
+        {
+          id: "pd_1",
+          authorName: "Vikram Patidar",
+          authorHandle: "vikram@chaipecharcha.in",
+          text: "Before we ship Alpha, let us finalize our Background IP and Revenue Split in the Agreement Builder.",
+          at: minutesAgoIso(120)
+        }
+      ],
+      createdAt: minutesAgoIso(900)
+    }
+  ];
+  const agreements = [
+    {
+      id: "agr_1",
+      projectId: "proj_1",
+      projectTitle: "Bolti Kitab \u2014 Offline Bilingual STEM Lab",
+      version: 1,
+      createdByHandle: "rahul@chaipecharcha.in",
+      sections: AGREEMENT_TEMPLATE_SECTIONS.map((s) => ({
+        key: s.key,
+        title: s.title,
+        content: s.defaultText
+      })),
+      splits: [
+        {
+          memberHandle: "rahul@chaipecharcha.in",
+          memberName: "Rahul Sharma",
+          role: "Curriculum & Content Lead",
+          revenueSharePct: 40,
+          equityOrCreditNote: "Primary Author & Pedagogy Co-Lead",
+          backgroundIpDeclared: "Pre-existing 2024 Physics handwritten lecture archive",
+          approved: true,
+          approvedAt: minutesAgoIso(100)
+        },
+        {
+          memberHandle: "ananya@chaipecharcha.in",
+          memberName: "Ananya Verma",
+          role: "Product Design Lead",
+          revenueSharePct: 25,
+          equityOrCreditNote: "Design Co-Lead & Brand Credit",
+          backgroundIpDeclared: "Personal Figma component primitives",
+          approved: true,
+          approvedAt: minutesAgoIso(90)
+        },
+        {
+          memberHandle: "vikram@chaipecharcha.in",
+          memberName: "Vikram Patidar",
+          role: "Platform Architect",
+          revenueSharePct: 35,
+          equityOrCreditNote: "Technical Co-Lead",
+          backgroundIpDeclared: "Reusable audio chunk compression utility",
+          approved: false
+        }
+      ],
+      changeHistory: [
+        {
+          version: 1,
+          editedBy: "rahul@chaipecharcha.in",
+          note: "Initial 18-section collaboration agreement drafted with explicit background IP declarations.",
+          at: minutesAgoIso(110)
+        }
+      ],
+      status: "Negotiating",
+      createdAt: minutesAgoIso(110)
+    }
+  ];
+  const challenges = [
+    {
+      id: "chg_1",
+      title: "Indore Smart Night-Life & Civic Mobility Challenge",
+      sponsor: "ITN Civic Labs",
+      category: "Social Impact",
+      reward: "\u20B950,000 Micro-Grant + 6 Months Cloud Kitchen Mentorship",
+      deadline: "2027-01-31",
+      description: "Propose practical, field-tested solutions for safer night commuting, zero-waste food packaging, or student study hubs in Indore.",
+      createdByHandle: "admin@chaipecharcha.in",
+      status: "Active",
+      participantHandles: ["rahul@chaipecharcha.in", "ananya@chaipecharcha.in"],
+      submissions: [
+        {
+          id: "sub_1",
+          authorHandle: "ananya@chaipecharcha.in",
+          title: "Kulhad-to-Planter Circular Collection Box",
+          summary: "Drop-off crates at 15 Indore tapris turning broken kulhads into nursery planters.",
+          at: minutesAgoIso(500)
+        }
+      ]
+    }
+  ];
+  const messages = [
+    {
+      id: "dm_1",
+      fromHandle: "ananya@chaipecharcha.in",
+      fromName: "Ananya Verma",
+      toHandle: "rahul@chaipecharcha.in",
+      projectId: "proj_1",
+      text: "Uploaded the dark-mode Tapri card layouts for Bolti Kitab. Ready for review!",
+      at: minutesAgoIso(55)
+    }
+  ];
+  const notifications = [
+    {
+      id: "not_1",
+      userId: "usr_rahul_1",
+      title: "Agreement awaiting Vikram approval",
+      body: "Bolti Kitab v1 has 2/3 member approvals. 1 signature remaining to lock.",
+      route: "/community?tab=agreements",
+      read: false,
+      createdAt: minutesAgoIso(80)
+    },
+    {
+      id: "not_2",
+      userId: "usr_rahul_1",
+      title: "40 Wallet Coins Credited!",
+      body: "2 referred friends joined \u2014 40 Wallet Coins (worth 2 Free Chais) added to your Wallet.",
+      route: "/",
+      read: false,
+      createdAt: minutesAgoIso(300)
+    }
+  ];
+  const auditLogs = [
+    {
+      id: "aud_1",
+      actorId: "usr_admin_1",
+      actorName: "Aarav Joshi",
+      actorRole: "admin",
+      action: "KITCHEN_SHIFT_OPENED",
+      target: "Vijay Nagar Hub",
+      timestamp: minutesAgoIso(180),
+      details: "Opened night operations shift (22:00 \u2013 04:00)"
+    }
+  ];
+  const activities = [
+    {
+      id: "act_1",
+      userId: "usr_rahul_1",
+      actorName: "Rahul Sharma",
+      actorHandle: "rahul@chaipecharcha.in",
+      area: "charcha",
+      action: "OPEN_LOOP_STEP",
+      summary: "Published Step #1 in Bolti Kitab \u2014 Offline Bilingual STEM Lab",
+      at: minutesAgoIso(700)
+    },
+    {
+      id: "act_2",
+      userId: "usr_ananya_1",
+      actorName: "Ananya Verma",
+      actorHandle: "ananya@chaipecharcha.in",
+      area: "charcha",
+      action: "CHALLENGE_SUBMISSION",
+      summary: "Submitted Kulhad-to-Planter Circular Collection Box",
+      at: minutesAgoIso(500)
+    }
+  ];
+  return {
+    users,
+    storeSettings: {
+      isKitchenOpen: true,
+      isPaused: false,
+      pauseReason: "",
+      openTime: "22:00",
+      closeTime: "04:00",
+      minOrderSubtotal: 120,
+      deliveryFee: 20,
+      freeDeliveryAbove: 299,
+      upiVpa: process.env.ADMIN_UPI_VPA || "indori.teanight@upi",
+      upiPayeeName: process.env.ADMIN_UPI_PAYEE_NAME || "Chai Pe Charcha ITN",
+      serviceAreas: ["Vijay Nagar", "Bhawarkuan", "Sarafa", "Palasia", "LIG", "Geeta Bhawan"],
+      slots: ["22:00 - 23:00", "23:00 - 00:00", "00:00 - 01:00", "01:00 - 02:00", "02:00 - 03:00", "03:00 - 04:00"]
+    },
+    festivalTheme: { ...FESTIVAL_PRESETS.default },
+    heroSlides,
+    musicLibrary,
+    integrations: {
+      whatsappAlertsEnabled: true,
+      autoAssignRider: true,
+      kdsSoundAlarm: true,
+      upiAutoConfirmWindowMins: 8,
+      dailyRevenueTarget: 15e3,
+      gstRatePct: 5
+    },
+    menuItems,
+    ingredients,
+    recipes,
+    suppliers,
+    orders,
+    deliveryPartners,
+    deliveryNotices,
+    coupons,
+    expenses,
+    auditLogs,
+    supportTickets,
+    stories,
+    banners,
+    referrals: [
+      {
+        id: "ref_1",
+        referrerUserId: "usr_rahul_1",
+        referrerCode: "RAHUL40",
+        friendUserId: "usr_ananya_1",
+        friendName: "Ananya Verma",
+        friendPhone: "9826022334",
+        qualifyingOrderId: "ord_live_2",
+        status: "Qualified",
+        createdAt: minutesAgoIso(2e3)
+      }
+    ],
+    communityPosts,
+    ideas,
+    projects,
+    agreements,
+    challenges,
+    messages,
+    notifications,
+    activities
+  };
+}
+function normalizeDatabaseState(parsed) {
+  if (!Array.isArray(parsed.activities)) parsed.activities = [];
+  for (const u of parsed.users) {
+    if (typeof u.phoneVerified !== "boolean") u.phoneVerified = u.role !== "customer";
+    if (typeof u.penaltyPoints !== "number") u.penaltyPoints = 0;
+    if (typeof u.codCancelCount !== "number") u.codCancelCount = 0;
+    if (typeof u.codBlocked !== "boolean") u.codBlocked = false;
+    if (typeof u.prepaidOrdersSinceCodBlock !== "number") u.prepaidOrdersSinceCodBlock = 0;
+    if (typeof u.isBlocked !== "boolean") u.isBlocked = false;
+    if (typeof u.isRestricted !== "boolean") u.isRestricted = false;
+    if (!Array.isArray(u.seenStoryIds)) u.seenStoryIds = [];
+    if (!Array.isArray(u.blockedIds)) u.blockedIds = [];
+  }
+  for (const c of parsed.coupons || []) {
+    if (!Array.isArray(c.usedByPhones)) c.usedByPhones = [];
+    if (!Array.isArray(c.usedByUserIds)) c.usedByUserIds = [];
+  }
+  for (const p of parsed.projects || []) {
+    if (!Array.isArray(p.steps)) p.steps = [];
+    if (!Array.isArray(p.bookmarkedBy)) p.bookmarkedBy = [];
+    if (!Array.isArray(p.subscribedBy)) p.subscribedBy = [];
+    if (typeof p.stepTarget !== "number") p.stepTarget = 6;
+    if (typeof p.views !== "number") p.views = 40;
+  }
+  for (const ch of parsed.challenges || []) {
+    if (!ch.status) ch.status = "Active";
+  }
+  for (const o of parsed.orders || []) {
+    if (typeof o.kitchenDispatched !== "boolean") {
+      o.kitchenDispatched = o.status === "Ready" || o.status === "Out for Delivery" || o.status === "Delivered";
+    }
+  }
+  if (!parsed.storeSettings.upiVpa) {
+    parsed.storeSettings.upiVpa = process.env.ADMIN_UPI_VPA || "indori.teanight@upi";
+  }
+  if (!parsed.storeSettings.upiPayeeName) {
+    parsed.storeSettings.upiPayeeName = process.env.ADMIN_UPI_PAYEE_NAME || "Chai Pe Charcha ITN";
+  }
+  return parsed;
+}
+function stripMongoMeta(docs) {
+  return docs.map((doc) => {
+    const { _id: _omit, ...rest } = doc;
+    return rest;
+  });
+}
+async function syncCollection(model, items, keyField = "id") {
+  const keys = items.map((item) => String(item[keyField]));
+  if (keys.length === 0) {
+    await model.deleteMany({});
+    return;
+  }
+  await model.deleteMany({ [keyField]: { $nin: keys } });
+  const ops = items.map((item) => ({
+    updateOne: {
+      filter: { [keyField]: String(item[keyField]) },
+      update: { $set: item },
+      upsert: true
+    }
+  }));
+  await model.bulkWrite(ops, { ordered: false });
+}
+async function writeFullStateToMongo(state) {
+  if (!isMongoConnected()) return;
+  await Promise.all([
+    SystemConfigModel.updateOne(
+      { key: "singleton" },
+      {
+        $set: {
+          key: "singleton",
+          storeSettings: state.storeSettings,
+          festivalTheme: state.festivalTheme,
+          integrations: state.integrations
+        }
+      },
+      { upsert: true }
+    ),
+    syncCollection(UserModel, state.users),
+    syncCollection(MenuItemModel, state.menuItems),
+    syncCollection(OrderModel, state.orders),
+    syncCollection(CouponModel, state.coupons),
+    syncCollection(DeliveryPartnerModel, state.deliveryPartners),
+    syncCollection(DeliveryNoticeModel, state.deliveryNotices),
+    syncCollection(IngredientModel, state.ingredients),
+    syncCollection(RecipeMappingModel, state.recipes, "menuItemId"),
+    syncCollection(SupplierModel, state.suppliers),
+    syncCollection(ExpenseEntryModel, state.expenses),
+    syncCollection(AuditLogModel, state.auditLogs),
+    syncCollection(SupportTicketModel, state.supportTickets),
+    syncCollection(TapriStoryModel, state.stories),
+    syncCollection(PromoBannerModel, state.banners),
+    syncCollection(ReferralRecordModel, state.referrals),
+    syncCollection(CommunityPostModel, state.communityPosts),
+    syncCollection(IdeaModel, state.ideas),
+    syncCollection(ProjectModel, state.projects),
+    syncCollection(AgreementModel, state.agreements),
+    syncCollection(ChallengeModel, state.challenges),
+    syncCollection(DirectMessageModel, state.messages),
+    syncCollection(UserNotificationModel, state.notifications),
+    syncCollection(ActivityLogModel, state.activities),
+    syncCollection(HeroSlideModel, state.heroSlides),
+    syncCollection(MusicTrackModel, state.musicLibrary)
+  ]);
+}
+async function readFullStateFromMongo() {
+  if (!isMongoConnected()) return null;
+  const [configDoc, userCount] = await Promise.all([
+    SystemConfigModel.findOne({ key: "singleton" }).lean(),
+    UserModel.countDocuments()
+  ]);
+  if (!configDoc || userCount === 0) {
+    return null;
+  }
+  const [
+    users,
+    menuItems,
+    orders,
+    coupons,
+    deliveryPartners,
+    deliveryNotices,
+    ingredients,
+    recipes,
+    suppliers,
+    expenses,
+    auditLogs,
+    supportTickets,
+    stories,
+    banners,
+    referrals,
+    communityPosts,
+    ideas,
+    projects,
+    agreements,
+    challenges,
+    messages,
+    notifications,
+    activities,
+    heroSlides,
+    musicLibrary
+  ] = await Promise.all([
+    UserModel.find().lean(),
+    MenuItemModel.find().lean(),
+    OrderModel.find().lean(),
+    CouponModel.find().lean(),
+    DeliveryPartnerModel.find().lean(),
+    DeliveryNoticeModel.find().lean(),
+    IngredientModel.find().lean(),
+    RecipeMappingModel.find().lean(),
+    SupplierModel.find().lean(),
+    ExpenseEntryModel.find().lean(),
+    AuditLogModel.find().lean(),
+    SupportTicketModel.find().lean(),
+    TapriStoryModel.find().lean(),
+    PromoBannerModel.find().lean(),
+    ReferralRecordModel.find().lean(),
+    CommunityPostModel.find().lean(),
+    IdeaModel.find().lean(),
+    ProjectModel.find().lean(),
+    AgreementModel.find().lean(),
+    ChallengeModel.find().lean(),
+    DirectMessageModel.find().lean(),
+    UserNotificationModel.find().lean(),
+    ActivityLogModel.find().lean(),
+    HeroSlideModel.find().lean(),
+    MusicTrackModel.find().lean()
+  ]);
+  const rawState = {
+    storeSettings: configDoc.storeSettings,
+    festivalTheme: configDoc.festivalTheme,
+    integrations: configDoc.integrations,
+    users: stripMongoMeta(users),
+    menuItems: stripMongoMeta(menuItems),
+    orders: stripMongoMeta(orders),
+    coupons: stripMongoMeta(coupons),
+    deliveryPartners: stripMongoMeta(deliveryPartners),
+    deliveryNotices: stripMongoMeta(deliveryNotices),
+    ingredients: stripMongoMeta(ingredients),
+    recipes: stripMongoMeta(recipes),
+    suppliers: stripMongoMeta(suppliers),
+    expenses: stripMongoMeta(expenses),
+    auditLogs: stripMongoMeta(auditLogs),
+    supportTickets: stripMongoMeta(supportTickets),
+    stories: stripMongoMeta(stories),
+    banners: stripMongoMeta(banners),
+    referrals: stripMongoMeta(referrals),
+    communityPosts: stripMongoMeta(communityPosts),
+    ideas: stripMongoMeta(ideas),
+    projects: stripMongoMeta(projects),
+    agreements: stripMongoMeta(agreements),
+    challenges: stripMongoMeta(challenges),
+    messages: stripMongoMeta(messages),
+    notifications: stripMongoMeta(notifications),
+    activities: stripMongoMeta(activities),
+    heroSlides: stripMongoMeta(heroSlides),
+    musicLibrary: stripMongoMeta(musicLibrary)
+  };
+  return normalizeDatabaseState(rawState);
+}
+class StoreManager {
+  db;
+  mongoSyncQueue = Promise.resolve();
+  constructor() {
+    this.db = this.load();
+  }
+  async initDatabase() {
+    const connected = await connectMongo();
+    if (!connected) {
+      return "json";
+    }
+    try {
+      const existingMongoState = await readFullStateFromMongo();
+      if (existingMongoState) {
+        this.db = existingMongoState;
+        this.persist(this.db);
+        console.log("[MERN DB] Hydrated database state from MongoDB collections.");
+      } else {
+        await writeFullStateToMongo(this.db);
+        console.log("[MERN DB] Seeded initial records into MongoDB collections.");
+      }
+      return "mongodb";
+    } catch (err) {
+      console.warn("[MERN DB] MongoDB hydration warning:", err instanceof Error ? err.message : err);
+      return "json";
+    }
+  }
+  load() {
+    try {
+      if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
+      if (fs.existsSync(DB_FILE)) {
+        const raw = fs.readFileSync(DB_FILE, "utf-8");
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.users) && Array.isArray(parsed.heroSlides) && Array.isArray(parsed.musicLibrary) && parsed.users.some((u) => u.email.endsWith("@chaipecharcha.in"))) {
+          return normalizeDatabaseState(parsed);
+        }
+      }
+    } catch {
+    }
+    const seed = createInitialSeed();
+    this.persist(seed);
+    return seed;
+  }
+  save() {
+    this.persist(this.db);
+    if (isMongoConnected()) {
+      const snapshot = JSON.parse(JSON.stringify(this.db));
+      this.mongoSyncQueue = this.mongoSyncQueue.then(() => writeFullStateToMongo(snapshot)).catch((err) => {
+        console.warn("[MERN DB] Sync write error:", err instanceof Error ? err.message : err);
+      });
+    }
+  }
+  persist(state) {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const tmpPath = `${DB_FILE}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), "utf-8");
+    fs.renameSync(tmpPath, DB_FILE);
+  }
+}
+const store = new StoreManager();
+export {
+  ADMIN_ROLES,
+  AGREEMENT_TEMPLATE_SECTIONS,
+  FESTIVAL_PRESETS,
+  PROFESSIONAL_FIELDS,
+  hashPassword,
+  isAdminRole,
+  sanitizeUser,
+  store,
+  verifyPassword
+};
