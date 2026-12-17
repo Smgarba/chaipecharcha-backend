@@ -9,6 +9,8 @@ import { getMongoStatus } from "./config/db.js";
 import {
   AGREEMENT_TEMPLATE_SECTIONS,
   FESTIVAL_PRESETS,
+  deriveCardExpiry,
+  generateUniqueLoyaltyCardNumber,
   hashPassword,
   isAdminRole,
   PROFESSIONAL_FIELDS,
@@ -99,13 +101,47 @@ function clearSessionCookie(res) {
   ];
   res.setHeader("Set-Cookie", attrs.join("; "));
 }
+function hashSessionToken(token) {
+  return crypto.createHash("sha256").update(String(token || "")).digest("hex");
+}
+function issuePersistentSession(userId) {
+  const token = signToken(userId);
+  const now = Date.now();
+  const expiresAt = now + 30 * 24 * 60 * 60 * 1e3;
+  if (!Array.isArray(store.db.sessions)) store.db.sessions = [];
+  store.db.sessions = store.db.sessions.filter((s) => Number(s.expiresAt) > now).slice(0, 499);
+  store.db.sessions.unshift({
+    id: `sess_${crypto.randomUUID().slice(0, 10)}`,
+    tokenHash: hashSessionToken(token),
+    userId,
+    expiresAt,
+    createdAt: new Date(now).toISOString()
+  });
+  return token;
+}
 function attachUser(req, _res, next) {
   const token = extractToken(req);
-  const payload = verifyToken(token);
-  if (payload) {
-    const found = store.db.users.find((u) => u.id === payload.uid);
-    if (found) {
-      req.authUser = found;
+  if (token) {
+    const payload = verifyToken(token);
+    if (payload) {
+      const found = store.db.users.find((u) => u.id === payload.uid);
+      if (found && !found.isBlocked) {
+        req.authUser = found;
+        req.authToken = token;
+      }
+    } else if (Array.isArray(store.db.sessions)) {
+      const tokenDigest = hashSessionToken(token);
+      const sess = store.db.sessions.find(
+        (s) => s.tokenHash === tokenDigest && Number(s.expiresAt) > Date.now()
+      );
+      if (sess) {
+        const found = store.db.users.find((u) => u.id === sess.userId);
+        if (found && !found.isBlocked) {
+          req.authUser = found;
+          req.authToken = token;
+          req.sessionRecovered = true;
+        }
+      }
     }
   }
   next();
@@ -397,6 +433,9 @@ async function startServer() {
       res.json({ user: null });
       return;
     }
+    if (req.sessionRecovered && req.authToken) {
+      setSessionCookie(res, req.authToken);
+    }
     res.json({ user: sanitizeUser(req.authUser) });
   });
   app.post("/api/auth/register", (req, res) => {
@@ -441,6 +480,15 @@ async function startServer() {
     const newUserId = `usr_${crypto.randomUUID().slice(0, 8)}`;
     const otp = generateWhatsAppOtp();
     const suspicious = isSuspiciousPhone(cleanPhone);
+    const createdIso = (/* @__PURE__ */ new Date()).toISOString();
+    const existingCardNumbers = new Set(
+      store.db.users.map((u) => u.loyaltyCardNumber).filter(Boolean)
+    );
+    const loyaltyCardNumber = generateUniqueLoyaltyCardNumber(
+      existingCardNumbers,
+      `${newUserId}|${cleanUsername}|${cleanPhone}|${createdIso}`
+    );
+    const loyaltyCardExpiry = deriveCardExpiry(createdIso);
     const newUser = {
       id: newUserId,
       fullName: fullName.trim(),
@@ -470,6 +518,8 @@ async function startServer() {
       walletDiscount: 0,
       walletCoins: 0,
       walletUpiId: `${cleanUsername}.wallet@chaipecharcha.in`,
+      loyaltyCardNumber,
+      loyaltyCardExpiry,
       walletHistory: [],
       phoneVerified: false,
       penaltyPoints: 0,
@@ -480,7 +530,7 @@ async function startServer() {
       isRestricted: false,
       seenStoryIds: [],
       whatsappVerifyCode: otp,
-      createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+      createdAt: createdIso,
       passwordHash,
       salt
     };
@@ -533,9 +583,9 @@ async function startServer() {
       "USER_REGISTERED",
       `Registered ${newUser.email} (${suspicious ? "flagged fake mobile -1 penalty" : "awaiting WhatsApp verification"})`
     );
+    const token = issuePersistentSession(newUser.id);
     store.save();
     broadcastUserStats();
-    const token = signToken(newUser.id);
     setSessionCookie(res, token);
     const waLink = `https://wa.me/91${cleanPhone}?text=${encodeURIComponent(
       `Chai Pe Charcha Verification Code: ${otp} for ${generatedEmail}`
@@ -645,13 +695,31 @@ async function startServer() {
       res.status(403).json({ error: "This account has been blocked by the Admin team." });
       return;
     }
-    const token = signToken(user.id);
+    if (!user.loyaltyCardNumber) {
+      const existingCardNumbers = new Set(
+        store.db.users.map((u) => u.loyaltyCardNumber).filter(Boolean)
+      );
+      user.loyaltyCardNumber = generateUniqueLoyaltyCardNumber(
+        existingCardNumbers,
+        `${user.id}|${user.username}|${user.email}`
+      );
+    }
+    if (!user.loyaltyCardExpiry) {
+      user.loyaltyCardExpiry = deriveCardExpiry(user.createdAt);
+    }
+    const token = issuePersistentSession(user.id);
     setSessionCookie(res, token);
     recordActivity(io, user, "auth", "USER_LOGIN", `${user.email} signed in`);
     store.save();
     res.json({ user: sanitizeUser(user), token });
   });
-  app.post("/api/auth/logout", (_req, res) => {
+  app.post("/api/auth/logout", (req, res) => {
+    const token = extractToken(req);
+    if (token && Array.isArray(store.db.sessions)) {
+      const digest = hashSessionToken(token);
+      store.db.sessions = store.db.sessions.filter((s) => s.tokenHash !== digest);
+      store.save();
+    }
     clearSessionCookie(res);
     res.json({ ok: true });
   });
@@ -1847,17 +1915,33 @@ async function startServer() {
     res.json({ ok: true });
   });
   app.post("/api/admin/music", requireAuth, requireAdmin, (req, res) => {
-    const { title, artist = "Uploaded Audio", category = "Admin Upload", audioDataUrl, durationSec = 45 } = req.body || {};
-    if (!title || !audioDataUrl) {
+    const { title, artist = "Uploaded Audio", category = "Admin Upload", audioDataUrl, audioUrl, durationSec = 45 } = req.body || {};
+    const cleanTitle = String(title || "").trim();
+    const rawAudio = String(audioDataUrl || audioUrl || "").trim();
+    if (!cleanTitle || !rawAudio) {
       res.status(400).json({ error: "Track title and audio file are required." });
+      return;
+    }
+    const isSafeDataAudio = /^data:(audio|video)\/[a-z0-9.+-]+;base64,/i.test(rawAudio);
+    let isSafeHttpAudio = false;
+    if (/^https?:\/\//i.test(rawAudio)) {
+      try {
+        const parsed = new URL(rawAudio);
+        isSafeHttpAudio = parsed.protocol === "http:" || parsed.protocol === "https:";
+      } catch {
+        isSafeHttpAudio = false;
+      }
+    }
+    if (!isSafeDataAudio && !isSafeHttpAudio) {
+      res.status(400).json({ error: "Please upload a valid audio file (.mp3 / .wav) or http/https audio URL." });
       return;
     }
     const track = {
       id: `trk_${crypto.randomUUID().slice(0, 6)}`,
-      title: String(title).trim(),
-      artist: String(artist).trim(),
+      title: cleanTitle,
+      artist: String(artist || "Admin Upload").trim() || "Admin Upload",
       category,
-      audioDataUrl: String(audioDataUrl),
+      audioDataUrl: rawAudio,
       durationSec: Number(durationSec) || 45,
       uploadedBy: req.authUser.email,
       createdAt: (/* @__PURE__ */ new Date()).toISOString()
@@ -1874,6 +1958,152 @@ async function startServer() {
     io.emit("music:updated", { musicLibrary: store.db.musicLibrary });
     res.json({ ok: true });
   });
+  const ALLOWED_SOCIAL_PLATFORMS = /* @__PURE__ */ new Set([
+    "instagram",
+    "facebook",
+    "youtube",
+    "whatsapp",
+    "twitter",
+    "linkedin",
+    "threads",
+    "telegram",
+    "website"
+  ]);
+  const sanitizeSocialLinkUrl = (raw, platform = "website") => {
+    const str = String(raw || "").trim();
+    if (!str) return "";
+    if (/^(javascript|data|vbscript|file):/i.test(str)) return "";
+    if (platform === "whatsapp" && /^\+?[\d\s\-()]{8,16}$/.test(str)) {
+      const digits = str.replace(/\D/g, "");
+      if (digits.length >= 10 && digits.length <= 15) {
+        const withCc = digits.length === 10 ? `91${digits}` : digits;
+        return `https://wa.me/${withCc}`;
+      }
+    }
+    if (str.startsWith("@") && !str.includes("/")) {
+      const handle = str.slice(1).replace(/[^a-zA-Z0-9._-]/g, "");
+      if (handle.length >= 2) {
+        switch (platform) {
+          case "instagram":
+            return `https://instagram.com/${handle}`;
+          case "youtube":
+            return `https://youtube.com/@${handle}`;
+          case "twitter":
+            return `https://x.com/${handle}`;
+          case "threads":
+            return `https://threads.net/@${handle}`;
+          case "telegram":
+            return `https://t.me/${handle}`;
+          case "facebook":
+            return `https://facebook.com/${handle}`;
+          case "linkedin":
+            return `https://linkedin.com/in/${handle}`;
+          default:
+            break;
+        }
+      }
+    }
+    const candidate = /^https?:\/\//i.test(str) ? str : str.includes(".") ? `https://${str}` : "";
+    if (!candidate) return "";
+    try {
+      const parsed = new URL(candidate);
+      if ((parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname.includes(".")) {
+        return parsed.toString().slice(0, 500);
+      }
+    } catch {
+      return "";
+    }
+    return "";
+  };
+  const DEFAULT_PLATFORM_LABELS = {
+    instagram: "Instagram",
+    facebook: "Facebook",
+    youtube: "YouTube",
+    whatsapp: "WhatsApp",
+    twitter: "X (Twitter)",
+    linkedin: "LinkedIn",
+    threads: "Threads",
+    telegram: "Telegram",
+    website: "Website"
+  };
+  app.get("/api/social-links", (_req, res) => {
+    const list = Array.isArray(store.db.storeSettings?.socialLinks) ? store.db.storeSettings.socialLinks : [];
+    res.json({ socialLinks: list });
+  });
+  app.post("/api/admin/social-links", requireAuth, requireAdmin, (req, res) => {
+    const platformRaw = String(req.body?.platform || "website").trim().toLowerCase();
+    const platform = ALLOWED_SOCIAL_PLATFORMS.has(platformRaw) ? platformRaw : "website";
+    const safeUrl = sanitizeSocialLinkUrl(req.body?.url, platform);
+    if (!safeUrl) {
+      res.status(400).json({ error: "Valid social URL, @handle, or WhatsApp number is required (e.g. https://instagram.com/yourpage)." });
+      return;
+    }
+    const label = String(req.body?.label || DEFAULT_PLATFORM_LABELS[platform] || platform).trim().slice(0, 40) || DEFAULT_PLATFORM_LABELS[platform] || platform;
+    if (!Array.isArray(store.db.storeSettings.socialLinks)) {
+      store.db.storeSettings.socialLinks = [];
+    }
+    const entry = {
+      id: `soc_${crypto.randomUUID().slice(0, 8)}`,
+      platform,
+      label,
+      url: safeUrl
+    };
+    store.db.storeSettings.socialLinks.push(entry);
+    recordAudit(req.authUser, "SOCIAL_LINK_ADDED", label, `${platform}: ${safeUrl}`);
+    store.save();
+    io.emit("store:updated", { storeSettings: store.db.storeSettings });
+    res.status(201).json({
+      socialLink: entry,
+      socialLinks: store.db.storeSettings.socialLinks,
+      storeSettings: store.db.storeSettings
+    });
+  });
+  app.patch("/api/admin/social-links/:id", requireAuth, requireAdmin, (req, res) => {
+    const list = Array.isArray(store.db.storeSettings.socialLinks) ? store.db.storeSettings.socialLinks : [];
+    const target = list.find((item) => item.id === req.params.id);
+    if (!target) {
+      res.status(404).json({ error: "Social link not found." });
+      return;
+    }
+    const platformRaw = String(req.body?.platform || target.platform || "website").trim().toLowerCase();
+    const platform = ALLOWED_SOCIAL_PLATFORMS.has(platformRaw) ? platformRaw : "website";
+    const safeUrl = sanitizeSocialLinkUrl(req.body?.url ?? target.url, platform);
+    if (!safeUrl) {
+      res.status(400).json({ error: "Valid http/https URL, @handle, or WhatsApp number is required." });
+      return;
+    }
+    target.platform = platform;
+    target.url = safeUrl;
+    if (typeof req.body?.label === "string") {
+      target.label = req.body.label.trim().slice(0, 40) || DEFAULT_PLATFORM_LABELS[platform] || platform;
+    }
+    recordAudit(req.authUser, "SOCIAL_LINK_UPDATED", target.label, `${target.platform}: ${target.url}`);
+    store.save();
+    io.emit("store:updated", { storeSettings: store.db.storeSettings });
+    res.json({
+      socialLink: target,
+      socialLinks: store.db.storeSettings.socialLinks,
+      storeSettings: store.db.storeSettings
+    });
+  });
+  app.delete("/api/admin/social-links/:id", requireAuth, requireAdmin, (req, res) => {
+    const list = Array.isArray(store.db.storeSettings.socialLinks) ? store.db.storeSettings.socialLinks : [];
+    const idx = list.findIndex((item) => item.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: "Social link not found." });
+      return;
+    }
+    const [removed] = list.splice(idx, 1);
+    store.db.storeSettings.socialLinks = list;
+    recordAudit(req.authUser, "SOCIAL_LINK_DELETED", removed?.label || req.params.id, removed?.url || "");
+    store.save();
+    io.emit("store:updated", { storeSettings: store.db.storeSettings });
+    res.json({
+      deletedId: req.params.id,
+      socialLinks: store.db.storeSettings.socialLinks,
+      storeSettings: store.db.storeSettings
+    });
+  });
   app.patch("/api/admin/store-settings", requireAuth, requireAdmin, (req, res) => {
     const s = store.db.storeSettings;
     if (typeof req.body?.isKitchenOpen === "boolean") s.isKitchenOpen = req.body.isKitchenOpen;
@@ -1886,7 +2116,24 @@ async function startServer() {
     if (typeof req.body?.freeDeliveryAbove === "number") s.freeDeliveryAbove = Math.max(0, req.body.freeDeliveryAbove);
     if (typeof req.body?.upiVpa === "string") s.upiVpa = req.body.upiVpa.trim();
     if (typeof req.body?.upiPayeeName === "string") s.upiPayeeName = req.body.upiPayeeName.trim();
-    recordAudit(req.authUser, "STORE_SETTINGS_UPDATED", "Kitchen Hub", `Open=${s.isKitchenOpen}, Paused=${s.isPaused}`);
+    if (Array.isArray(req.body?.socialLinks)) {
+      const cleaned = [];
+      for (const item of req.body.socialLinks) {
+        if (!item || typeof item !== "object") continue;
+        const platformRaw = String(item.platform || "website").trim().toLowerCase();
+        const platform = ALLOWED_SOCIAL_PLATFORMS.has(platformRaw) ? platformRaw : "website";
+        const safeUrl = sanitizeSocialLinkUrl(item.url, platform);
+        if (!safeUrl) {
+          res.status(400).json({ error: `Invalid social URL for "${item.label || platform}": ${item.url || "(empty)"}` });
+          return;
+        }
+        const label = String(item.label || DEFAULT_PLATFORM_LABELS[platform] || platform).trim().slice(0, 40) || platform;
+        const id = String(item.id || `soc_${crypto.randomUUID().slice(0, 8)}`).trim().slice(0, 32);
+        cleaned.push({ id, platform, label, url: safeUrl });
+      }
+      s.socialLinks = cleaned;
+    }
+    recordAudit(req.authUser, "STORE_SETTINGS_UPDATED", "Kitchen Hub", `Open=${s.isKitchenOpen}, Paused=${s.isPaused}, SocialLinks=${(s.socialLinks || []).length}`);
     store.save();
     io.emit("store:updated", { storeSettings: s });
     res.json({ storeSettings: s });
