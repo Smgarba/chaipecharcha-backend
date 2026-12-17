@@ -23,6 +23,7 @@ import {
   PromoBannerModel,
   RecipeMappingModel,
   ReferralRecordModel,
+  SessionModel,
   SupplierModel,
   SupportTicketModel,
   SystemConfigModel,
@@ -174,6 +175,52 @@ function sanitizeUser(user) {
   const { passwordHash: _ph, salt: _s, whatsappVerifyCode: _wc, ...publicUser } = user;
   return publicUser;
 }
+function computeLuhnCheckDigit(partial15) {
+  let sum = 0;
+  for (let i = 0; i < partial15.length; i += 1) {
+    let digit = Number(partial15[partial15.length - 1 - i]);
+    if (i % 2 === 0) {
+      digit *= 2;
+      if (digit > 9) digit -= 9;
+    }
+    sum += digit;
+  }
+  return String((10 - (sum % 10)) % 10);
+}
+function generateUniqueLoyaltyCardNumber(existingNumbersSet, seedInput = "") {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const entropy = `${seedInput}|${attempt}|${crypto.randomBytes(6).toString("hex")}`;
+    const digest = crypto.createHash("sha256").update(entropy).digest("hex");
+    let body9 = "";
+    for (let i = 0; body9.length < 9 && i < digest.length; i += 2) {
+      const byteVal = parseInt(digest.slice(i, i + 2), 16);
+      body9 += String(byteVal % 10);
+    }
+    const partial15 = `524189${body9.slice(0, 9)}`;
+    const full16 = `${partial15}${computeLuhnCheckDigit(partial15)}`;
+    const formatted = `${full16.slice(0, 4)} ${full16.slice(4, 8)} ${full16.slice(8, 12)} ${full16.slice(12, 16)}`;
+    if (!existingNumbersSet.has(formatted)) {
+      existingNumbersSet.add(formatted);
+      return formatted;
+    }
+  }
+  const rand10 = String(Math.floor(1e9 + Math.random() * 8999999999));
+  const fallback = `5241 ${rand10.slice(0, 4)} ${rand10.slice(4, 8)} 89${rand10.slice(8, 10)}`;
+  existingNumbersSet.add(fallback);
+  return fallback;
+}
+function deriveCardExpiry(createdAt) {
+  const dt = createdAt ? new Date(createdAt) : /* @__PURE__ */ new Date();
+  const safeDate = Number.isNaN(dt.getTime()) ? /* @__PURE__ */ new Date() : dt;
+  const mm = String(safeDate.getUTCMonth() + 1).padStart(2, "0");
+  const yy = String((safeDate.getUTCFullYear() + 5) % 100).padStart(2, "0");
+  return `${mm}/${yy}`;
+}
+const DEFAULT_SOCIAL_LINKS = [
+  { id: "soc_ig", platform: "instagram", label: "Instagram", url: "https://instagram.com/chaipecharcha.in" },
+  { id: "soc_wa", platform: "whatsapp", label: "WhatsApp", url: "https://wa.me/919826000001" },
+  { id: "soc_yt", platform: "youtube", label: "YouTube", url: "https://youtube.com/@chaipecharcha" }
+];
 const DATA_DIR = path.resolve(process.cwd(), "backend/data");
 const DB_FILE = path.join(DATA_DIR, "db.json");
 function minutesAgoIso(mins) {
@@ -1570,7 +1617,7 @@ function createInitialSeed() {
       at: minutesAgoIso(500)
     }
   ];
-  return {
+  return normalizeDatabaseState({
     users,
     storeSettings: {
       isKitchenOpen: true,
@@ -1584,7 +1631,8 @@ function createInitialSeed() {
       upiVpa: process.env.ADMIN_UPI_VPA || "indori.teanight@upi",
       upiPayeeName: process.env.ADMIN_UPI_PAYEE_NAME || "Chai Pe Charcha ITN",
       serviceAreas: ["Vijay Nagar", "Bhawarkuan", "Sarafa", "Palasia", "LIG", "Geeta Bhawan"],
-      slots: ["22:00 - 23:00", "23:00 - 00:00", "00:00 - 01:00", "01:00 - 02:00", "02:00 - 03:00", "03:00 - 04:00"]
+      slots: ["22:00 - 23:00", "23:00 - 00:00", "00:00 - 01:00", "01:00 - 02:00", "02:00 - 03:00", "03:00 - 04:00"],
+      socialLinks: DEFAULT_SOCIAL_LINKS.map((s) => ({ ...s }))
     },
     festivalTheme: { ...FESTIVAL_PRESETS.default },
     heroSlides,
@@ -1630,11 +1678,18 @@ function createInitialSeed() {
     challenges,
     messages,
     notifications,
-    activities
-  };
+    activities,
+    sessions: []
+  });
 }
 function normalizeDatabaseState(parsed) {
   if (!Array.isArray(parsed.activities)) parsed.activities = [];
+  if (!Array.isArray(parsed.sessions)) parsed.sessions = [];
+  const nowMs = Date.now();
+  parsed.sessions = parsed.sessions.filter(
+    (s) => s && typeof s.tokenHash === "string" && typeof s.userId === "string" && Number(s.expiresAt) > nowMs
+  );
+  const usedCardNumbers = /* @__PURE__ */ new Set();
   for (const u of parsed.users) {
     if (typeof u.phoneVerified !== "boolean") u.phoneVerified = u.role !== "customer";
     if (typeof u.penaltyPoints !== "number") u.penaltyPoints = 0;
@@ -1645,6 +1700,18 @@ function normalizeDatabaseState(parsed) {
     if (typeof u.isRestricted !== "boolean") u.isRestricted = false;
     if (!Array.isArray(u.seenStoryIds)) u.seenStoryIds = [];
     if (!Array.isArray(u.blockedIds)) u.blockedIds = [];
+    const existingCard = typeof u.loyaltyCardNumber === "string" ? u.loyaltyCardNumber.trim() : "";
+    if (!existingCard || usedCardNumbers.has(existingCard)) {
+      u.loyaltyCardNumber = generateUniqueLoyaltyCardNumber(
+        usedCardNumbers,
+        `${u.id}|${u.username}|${u.email}|${u.createdAt || ""}`
+      );
+    } else {
+      usedCardNumbers.add(existingCard);
+    }
+    if (!u.loyaltyCardExpiry) {
+      u.loyaltyCardExpiry = deriveCardExpiry(u.createdAt);
+    }
   }
   for (const c of parsed.coupons || []) {
     if (!Array.isArray(c.usedByPhones)) c.usedByPhones = [];
@@ -1670,6 +1737,9 @@ function normalizeDatabaseState(parsed) {
   }
   if (!parsed.storeSettings.upiPayeeName) {
     parsed.storeSettings.upiPayeeName = process.env.ADMIN_UPI_PAYEE_NAME || "Chai Pe Charcha ITN";
+  }
+  if (!Array.isArray(parsed.storeSettings.socialLinks)) {
+    parsed.storeSettings.socialLinks = DEFAULT_SOCIAL_LINKS.map((s) => ({ ...s }));
   }
   return parsed;
 }
@@ -1734,7 +1804,8 @@ async function writeFullStateToMongo(state) {
     syncCollection(UserNotificationModel, state.notifications),
     syncCollection(ActivityLogModel, state.activities),
     syncCollection(HeroSlideModel, state.heroSlides),
-    syncCollection(MusicTrackModel, state.musicLibrary)
+    syncCollection(MusicTrackModel, state.musicLibrary),
+    syncCollection(SessionModel, state.sessions || [])
   ]);
 }
 async function readFullStateFromMongo() {
@@ -1771,7 +1842,8 @@ async function readFullStateFromMongo() {
     notifications,
     activities,
     heroSlides,
-    musicLibrary
+    musicLibrary,
+    sessions
   ] = await Promise.all([
     UserModel.find().lean(),
     MenuItemModel.find().lean(),
@@ -1797,7 +1869,8 @@ async function readFullStateFromMongo() {
     UserNotificationModel.find().lean(),
     ActivityLogModel.find().lean(),
     HeroSlideModel.find().lean(),
-    MusicTrackModel.find().lean()
+    MusicTrackModel.find().lean(),
+    SessionModel.find().lean()
   ]);
   const rawState = {
     storeSettings: configDoc.storeSettings,
@@ -1827,7 +1900,8 @@ async function readFullStateFromMongo() {
     notifications: stripMongoMeta(notifications),
     activities: stripMongoMeta(activities),
     heroSlides: stripMongoMeta(heroSlides),
-    musicLibrary: stripMongoMeta(musicLibrary)
+    musicLibrary: stripMongoMeta(musicLibrary),
+    sessions: stripMongoMeta(sessions)
   };
   return normalizeDatabaseState(rawState);
 }
@@ -1898,8 +1972,11 @@ const store = new StoreManager();
 export {
   ADMIN_ROLES,
   AGREEMENT_TEMPLATE_SECTIONS,
+  DEFAULT_SOCIAL_LINKS,
   FESTIVAL_PRESETS,
   PROFESSIONAL_FIELDS,
+  deriveCardExpiry,
+  generateUniqueLoyaltyCardNumber,
   hashPassword,
   isAdminRole,
   sanitizeUser,
