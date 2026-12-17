@@ -44,6 +44,7 @@ const UserNotificationModel = buildEntityModel("UserNotification", "usernotifica
 const ActivityLogModel = buildEntityModel("ActivityLog", "activitylogs", "id", ["userId", "area"]);
 const HeroSlideModel = buildEntityModel("HeroSlide", "heroslides", "id");
 const MusicTrackModel = buildEntityModel("MusicTrack", "musictracks", "id");
+const SessionModel = buildEntityModel("AuthSession", "authsessions", "id", ["tokenHash", "userId", "expiresAt"]);
 export {
   ActivityLogModel,
   AgreementModel,
@@ -65,6 +66,7 @@ export {
   PromoBannerModel,
   RecipeMappingModel,
   ReferralRecordModel,
+  SessionModel,
   SupplierModel,
   SupportTicketModel,
   SystemConfigModel,
