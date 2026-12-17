@@ -67,7 +67,9 @@
       "prepaidOrdersSinceCodBlock": 0,
       "isBlocked": false,
       "isRestricted": false,
-      "seenStoryIds": []
+      "seenStoryIds": [],
+      "loyaltyCardNumber": "5241 8996 2289 0724",
+      "loyaltyCardExpiry": "11/31"
     },
     {
       "id": "usr_chef_1",
@@ -116,7 +118,9 @@
       "prepaidOrdersSinceCodBlock": 0,
       "isBlocked": false,
       "isRestricted": false,
-      "seenStoryIds": []
+      "seenStoryIds": [],
+      "loyaltyCardNumber": "5241 8911 2299 8107",
+      "loyaltyCardExpiry": "11/31"
     },
     {
       "id": "usr_agent_1",
@@ -164,7 +168,9 @@
       "prepaidOrdersSinceCodBlock": 0,
       "isBlocked": false,
       "isRestricted": false,
-      "seenStoryIds": []
+      "seenStoryIds": [],
+      "loyaltyCardNumber": "5241 8988 7469 8918",
+      "loyaltyCardExpiry": "11/31"
     },
     {
       "id": "usr_rahul_1",
@@ -238,7 +244,9 @@
       "prepaidOrdersSinceCodBlock": 0,
       "isBlocked": false,
       "isRestricted": false,
-      "seenStoryIds": []
+      "seenStoryIds": [],
+      "loyaltyCardNumber": "5241 8903 6786 4453",
+      "loyaltyCardExpiry": "11/31"
     },
     {
       "id": "usr_ananya_1",
@@ -306,7 +314,9 @@
       "prepaidOrdersSinceCodBlock": 0,
       "isBlocked": false,
       "isRestricted": false,
-      "seenStoryIds": []
+      "seenStoryIds": [],
+      "loyaltyCardNumber": "5241 8930 5311 4639",
+      "loyaltyCardExpiry": "11/31"
     },
     {
       "id": "usr_vikram_1",
@@ -374,7 +384,9 @@
       "prepaidOrdersSinceCodBlock": 0,
       "isBlocked": false,
       "isRestricted": false,
-      "seenStoryIds": []
+      "seenStoryIds": [],
+      "loyaltyCardNumber": "5241 8951 9988 0247",
+      "loyaltyCardExpiry": "11/31"
     },
     {
       "id": "usr_75835509",
@@ -424,7 +436,9 @@
       "whatsappVerifyCode": "227600",
       "createdAt": "2026-12-11T04:37:15.689Z",
       "passwordHash": "c780b914fc504938c03643ae88a80ec8bc49575bfe4f0ab04c14bed41b6da2c37c519b3a084ceb07771243f8424f1e6542a23a6bb37756360a63a0efd6db719e",
-      "salt": "9c6632bc41f968b4d9fcbdba371df32a"
+      "salt": "9c6632bc41f968b4d9fcbdba371df32a",
+      "loyaltyCardNumber": "5241 8993 6271 3417",
+      "loyaltyCardExpiry": "12/31"
     },
     {
       "id": "usr_dbbb27e4",
@@ -504,7 +518,9 @@
       "whatsappVerifyCode": "682957",
       "createdAt": "2026-12-11T04:37:15.750Z",
       "passwordHash": "b084b37eed3572dd3ce021cf91a0161bba40c9bcc34e450e7984687de4e5f87761a7013598feaff686ed8726143648b2b6ef9cbd80e9683b2fbd30c050ddd39b",
-      "salt": "fa0ef59752680d58059179fa4cc90b19"
+      "salt": "fa0ef59752680d58059179fa4cc90b19",
+      "loyaltyCardNumber": "5241 8951 0885 7427",
+      "loyaltyCardExpiry": "12/31"
     },
     {
       "id": "usr_58b74434",
@@ -554,7 +570,9 @@
       "whatsappVerifyCode": "716108",
       "createdAt": "2026-12-11T04:41:07.850Z",
       "passwordHash": "5143b3262f9e07ac48b0d5b6e2c5781c5c98910dcc81b95e9ec87801e8e813cf8f178e6942a9a03e38fe093a719f97b4016537b1d75dc68cd17908361b867d12",
-      "salt": "b9de0d148a9cc79d4f43f7c3d56d3e42"
+      "salt": "b9de0d148a9cc79d4f43f7c3d56d3e42",
+      "loyaltyCardNumber": "5241 8945 1161 0747",
+      "loyaltyCardExpiry": "12/31"
     },
     {
       "id": "usr_9e97a4fc",
@@ -633,7 +651,99 @@
       "seenStoryIds": [],
       "createdAt": "2026-12-11T04:41:07.901Z",
       "passwordHash": "e88c594b715efbda51bd7bc119040c203bfaef71fbb104f3773356b4ef9ca471f606ccc1a78d8792567c27a118a939e4b7a51c20e948fa79c73916f17b2b0467",
-      "salt": "96f37f430676186d47201f48560d85cc"
+      "salt": "96f37f430676186d47201f48560d85cc",
+      "loyaltyCardNumber": "5241 8967 4320 0718",
+      "loyaltyCardExpiry": "12/31"
+    },
+    {
+      "id": "usr_3ce23663",
+      "fullName": "Aarav Sharma",
+      "username": "aarav_473271",
+      "email": "aarav_473271@chaipecharcha.in",
+      "phone": "9826013271",
+      "role": "customer",
+      "country": "India",
+      "preferredLanguage": "Hindi / English",
+      "location": "Indore, MP",
+      "bio": "Member at Chai Pe Charcha — Powered by ITN.",
+      "education": "",
+      "professionalBackground": "",
+      "skills": [],
+      "interests": [],
+      "experience": "",
+      "portfolioLinks": [],
+      "socialLinks": {},
+      "languages": [
+        "Hindi / English"
+      ],
+      "followingIds": [],
+      "connectedIds": [],
+      "blockedIds": [],
+      "referralCode": "AARAV_58",
+      "freeChaiCredits": 0,
+      "walletDiscount": 0,
+      "walletCoins": 0,
+      "walletUpiId": "aarav_473271.wallet@chaipecharcha.in",
+      "loyaltyCardNumber": "5241 8977 1533 5136",
+      "loyaltyCardExpiry": "12/31",
+      "walletHistory": [],
+      "phoneVerified": false,
+      "penaltyPoints": 0,
+      "codCancelCount": 0,
+      "codBlocked": false,
+      "prepaidOrdersSinceCodBlock": 0,
+      "isBlocked": false,
+      "isRestricted": false,
+      "seenStoryIds": [],
+      "whatsappVerifyCode": "925741",
+      "createdAt": "2026-12-16T20:04:33.363Z",
+      "passwordHash": "f8aedcbc62f1d2c2cde5d30503e196c88079b78407b2bb6a60f23f727abf6f9ffb9f8d9645dd20e2dccdb6832d2f8b151dd9c170903f89d8d11108c219d6dc90",
+      "salt": "4f4aff30ec09e2b29855e4fa96d94936"
+    },
+    {
+      "id": "usr_0b25923a",
+      "fullName": "Priya Verma",
+      "username": "priya_473271",
+      "email": "priya_473271@chaipecharcha.in",
+      "phone": "9826023271",
+      "role": "customer",
+      "country": "India",
+      "preferredLanguage": "Hindi / English",
+      "location": "Indore, MP",
+      "bio": "Member at Chai Pe Charcha — Powered by ITN.",
+      "education": "",
+      "professionalBackground": "",
+      "skills": [],
+      "interests": [],
+      "experience": "",
+      "portfolioLinks": [],
+      "socialLinks": {},
+      "languages": [
+        "Hindi / English"
+      ],
+      "followingIds": [],
+      "connectedIds": [],
+      "blockedIds": [],
+      "referralCode": "PRIYA_75",
+      "freeChaiCredits": 0,
+      "walletDiscount": 0,
+      "walletCoins": 0,
+      "walletUpiId": "priya_473271.wallet@chaipecharcha.in",
+      "loyaltyCardNumber": "5241 8946 4087 4099",
+      "loyaltyCardExpiry": "12/31",
+      "walletHistory": [],
+      "phoneVerified": false,
+      "penaltyPoints": 0,
+      "codCancelCount": 0,
+      "codBlocked": false,
+      "prepaidOrdersSinceCodBlock": 0,
+      "isBlocked": false,
+      "isRestricted": false,
+      "seenStoryIds": [],
+      "whatsappVerifyCode": "173678",
+      "createdAt": "2026-12-16T20:04:33.443Z",
+      "passwordHash": "bec6bddecfbc734ead04b50bf33f03750ef61b42372aee593e55f6191989e64b4f6573fc89c0ed5bc2385dd4ae5845df911d084078d781aa001c7e7507fbdbb4",
+      "salt": "f9bee421ade9647df375c25a71dc30fd"
     }
   ],
   "storeSettings": {
@@ -662,6 +772,26 @@
       "01:00 - 02:00",
       "02:00 - 03:00",
       "03:00 - 04:00"
+    ],
+    "socialLinks": [
+      {
+        "id": "soc_ig",
+        "platform": "instagram",
+        "label": "Instagram",
+        "url": "https://instagram.com/chaipecharcha.in"
+      },
+      {
+        "id": "soc_wa",
+        "platform": "whatsapp",
+        "label": "WhatsApp",
+        "url": "https://wa.me/919826000001"
+      },
+      {
+        "id": "soc_yt",
+        "platform": "youtube",
+        "label": "YouTube",
+        "url": "https://youtube.com/@chaipecharcha"
+      }
     ]
   },
   "festivalTheme": {
@@ -1308,7 +1438,8 @@
           "at": "2026-12-11T04:41:07.954Z",
           "note": "Immediate night dispatch"
         }
-      ]
+      ],
+      "kitchenDispatched": false
     },
     {
       "id": "ord_65d91cf9",
@@ -1354,7 +1485,8 @@
           "at": "2026-12-11T04:41:07.951Z",
           "note": "Immediate night dispatch"
         }
-      ]
+      ],
+      "kitchenDispatched": false
     },
     {
       "id": "ord_44c85304",
@@ -1405,7 +1537,8 @@
           "note": "COD 2 (10% COD Penalty: -₹20)"
         }
       ],
-      "cancelReason": "COD 2"
+      "cancelReason": "COD 2",
+      "kitchenDispatched": false
     },
     {
       "id": "ord_a257d8c4",
@@ -1457,7 +1590,8 @@
           "note": "COD 1 (10% COD Penalty: -₹12)"
         }
       ],
-      "cancelReason": "COD 1"
+      "cancelReason": "COD 1",
+      "kitchenDispatched": false
     },
     {
       "id": "ord_2dbb1be6",
@@ -1508,7 +1642,8 @@
           "note": "Second COD cancel (10% COD Penalty: -₹16)"
         }
       ],
-      "cancelReason": "Second COD cancel"
+      "cancelReason": "Second COD cancel",
+      "kitchenDispatched": false
     },
     {
       "id": "ord_ba9dda17",
@@ -1560,7 +1695,8 @@
           "note": "Testing COD penalty (10% COD Penalty: -₹9)"
         }
       ],
-      "cancelReason": "Testing COD penalty"
+      "cancelReason": "Testing COD penalty",
+      "kitchenDispatched": false
     },
     {
       "id": "ord_live_1",
@@ -1607,7 +1743,8 @@
           "at": "2026-12-11T04:05:58.372Z",
           "note": "Order placed via Storefront UPI"
         }
-      ]
+      ],
+      "kitchenDispatched": false
     },
     {
       "id": "ord_live_2",
@@ -1672,7 +1809,8 @@
           "at": "2026-12-11T04:02:58.372Z",
           "note": "Brewing flask in kitchen"
         }
-      ]
+      ],
+      "kitchenDispatched": false
     },
     {
       "id": "ord_live_3",
@@ -1739,7 +1877,8 @@
           "at": "2026-12-11T04:04:58.372Z",
           "note": "Picked up by Deepak Solanki"
         }
-      ]
+      ],
+      "kitchenDispatched": true
     },
     {
       "id": "ord_past_1",
@@ -1791,7 +1930,8 @@
           "at": "2026-12-10T04:37:58.372Z",
           "note": "Delivered hot in 28 mins"
         }
-      ]
+      ],
+      "kitchenDispatched": true
     }
   ],
   "deliveryPartners": [
@@ -1966,6 +2106,76 @@
     }
   ],
   "auditLogs": [
+    {
+      "id": "aud_a097b37e",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "MUSIC_UPLOADED",
+      "target": "9.5MB Song Test",
+      "timestamp": "2026-12-17T18:27:30.749Z",
+      "details": "Tapri Lo-Fi"
+    },
+    {
+      "id": "aud_2a0a7656",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "MUSIC_UPLOADED",
+      "target": "Verify Test Track",
+      "timestamp": "2026-12-17T18:15:36.136Z",
+      "details": "Tapri Lo-Fi"
+    },
+    {
+      "id": "aud_5f726de0",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "SOCIAL_LINK_DELETED",
+      "target": "Test WA",
+      "timestamp": "2026-12-16T20:45:27.987Z",
+      "details": "https://wa.me/919826012345"
+    },
+    {
+      "id": "aud_d3f3246b",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "SOCIAL_LINK_DELETED",
+      "target": "Test IG",
+      "timestamp": "2026-12-16T20:45:27.983Z",
+      "details": "https://instagram.com/chai_updated"
+    },
+    {
+      "id": "aud_c9369adf",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "SOCIAL_LINK_UPDATED",
+      "target": "Test IG",
+      "timestamp": "2026-12-16T20:45:27.977Z",
+      "details": "instagram: https://instagram.com/chai_updated"
+    },
+    {
+      "id": "aud_0a97eb6b",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "SOCIAL_LINK_ADDED",
+      "target": "Test WA",
+      "timestamp": "2026-12-16T20:45:27.955Z",
+      "details": "whatsapp: https://wa.me/919826012345"
+    },
+    {
+      "id": "aud_56aad962",
+      "actorId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorRole": "admin",
+      "action": "SOCIAL_LINK_ADDED",
+      "target": "Test IG",
+      "timestamp": "2026-12-16T20:45:27.944Z",
+      "details": "instagram: https://instagram.com/chai_indore_test"
+    },
     {
       "id": "aud_a124608d",
       "actorId": "usr_admin_1",
@@ -2776,6 +2986,56 @@
   ],
   "activities": [
     {
+      "id": "act_25e37501",
+      "userId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorHandle": "admin@chaipecharcha.in",
+      "area": "auth",
+      "action": "USER_LOGIN",
+      "summary": "admin@chaipecharcha.in signed in",
+      "at": "2026-12-17T18:27:30.375Z"
+    },
+    {
+      "id": "act_ae739da2",
+      "userId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorHandle": "admin@chaipecharcha.in",
+      "area": "auth",
+      "action": "USER_LOGIN",
+      "summary": "admin@chaipecharcha.in signed in",
+      "at": "2026-12-17T18:15:36.106Z"
+    },
+    {
+      "id": "act_92090a2e",
+      "userId": "usr_admin_1",
+      "actorName": "Aarav Joshi",
+      "actorHandle": "admin@chaipecharcha.in",
+      "area": "auth",
+      "action": "USER_LOGIN",
+      "summary": "admin@chaipecharcha.in signed in",
+      "at": "2026-12-16T20:45:27.924Z"
+    },
+    {
+      "id": "act_03cde9d5",
+      "userId": "usr_0b25923a",
+      "actorName": "Priya Verma",
+      "actorHandle": "priya_473271@chaipecharcha.in",
+      "area": "auth",
+      "action": "USER_REGISTERED",
+      "summary": "Registered priya_473271@chaipecharcha.in (awaiting WhatsApp verification)",
+      "at": "2026-12-16T20:04:33.443Z"
+    },
+    {
+      "id": "act_b73551e0",
+      "userId": "usr_3ce23663",
+      "actorName": "Aarav Sharma",
+      "actorHandle": "aarav_473271@chaipecharcha.in",
+      "area": "auth",
+      "action": "USER_REGISTERED",
+      "summary": "Registered aarav_473271@chaipecharcha.in (awaiting WhatsApp verification)",
+      "at": "2026-12-16T20:04:33.363Z"
+    },
+    {
       "id": "act_854c33f9",
       "userId": "usr_admin_1",
       "actorName": "Aarav Joshi",
@@ -3084,6 +3344,43 @@
       "action": "USER_LOGIN",
       "summary": "admin@chaipecharcha.in signed in",
       "at": "2026-12-11T04:37:15.576Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "sess_04dff994-a",
+      "tokenHash": "e9a14770afbcb7403ad54ea47942655178c112a8d47a5572f98ba5f6bfcc7baf",
+      "userId": "usr_admin_1",
+      "expiresAt": 1800124050373,
+      "createdAt": "2026-12-17T18:27:30.373Z"
+    },
+    {
+      "id": "sess_2de14139-0",
+      "tokenHash": "76cb414dc6e699e1a62281d9c8efb525d4fbc735ab3ec3e133805f05361afe57",
+      "userId": "usr_admin_1",
+      "expiresAt": 1800123336105,
+      "createdAt": "2026-12-17T18:15:36.105Z"
+    },
+    {
+      "id": "sess_137c48e9-c",
+      "tokenHash": "1ee77be4e8265ef0628c78112138fe48ccc6162831b663d12a29375cd16dc26f",
+      "userId": "usr_admin_1",
+      "expiresAt": 1800045927922,
+      "createdAt": "2026-12-16T20:45:27.922Z"
+    },
+    {
+      "id": "sess_7bb6b1c2-c",
+      "tokenHash": "1b2a861fd9a667e1dfe3af4988bcd14d5a0d3fb3d36bf172ab1f075bfba1d281",
+      "userId": "usr_0b25923a",
+      "expiresAt": 1800043473444,
+      "createdAt": "2026-12-16T20:04:33.444Z"
+    },
+    {
+      "id": "sess_943b58de-8",
+      "tokenHash": "78cf9e474046e8f0e4b840ab46e8d908812cb7949ad644d6db6b8811844dbf8d",
+      "userId": "usr_3ce23663",
+      "expiresAt": 1800043473365,
+      "createdAt": "2026-12-16T20:04:33.365Z"
     }
   ]
 }
