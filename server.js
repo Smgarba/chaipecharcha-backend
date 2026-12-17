@@ -371,7 +371,7 @@ async function startServer() {
     }
     next();
   });
-  app.use(express.json({ limit: "10mb" }));
+  app.use(express.json({ limit: "16mb" }));
   app.use(attachUser);
   const server = http.createServer(app);
   const io = new SocketIOServer(server, {
@@ -1934,6 +1934,10 @@ async function startServer() {
     }
     if (!isSafeDataAudio && !isSafeHttpAudio) {
       res.status(400).json({ error: "Please upload a valid audio file (.mp3 / .wav) or http/https audio URL." });
+      return;
+    }
+    if (isSafeDataAudio && rawAudio.length > 14 * 1024 * 1024) {
+      res.status(400).json({ error: "Audio file must be under 10 MB." });
       return;
     }
     const track = {
