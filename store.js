@@ -1765,52 +1765,68 @@ async function syncCollection(model, items, keyField = "id") {
   }));
   await model.bulkWrite(ops, { ordered: false });
 }
+const COLLECTION_SYNC_SPECS = {
+  users: [UserModel],
+  menuItems: [MenuItemModel],
+  orders: [OrderModel],
+  coupons: [CouponModel],
+  deliveryPartners: [DeliveryPartnerModel],
+  deliveryNotices: [DeliveryNoticeModel],
+  ingredients: [IngredientModel],
+  recipes: [RecipeMappingModel, "menuItemId"],
+  suppliers: [SupplierModel],
+  expenses: [ExpenseEntryModel],
+  auditLogs: [AuditLogModel],
+  supportTickets: [SupportTicketModel],
+  stories: [TapriStoryModel],
+  banners: [PromoBannerModel],
+  referrals: [ReferralRecordModel],
+  communityPosts: [CommunityPostModel],
+  ideas: [IdeaModel],
+  projects: [ProjectModel],
+  agreements: [AgreementModel],
+  challenges: [ChallengeModel],
+  messages: [DirectMessageModel],
+  notifications: [UserNotificationModel],
+  activities: [ActivityLogModel],
+  heroSlides: [HeroSlideModel],
+  musicLibrary: [MusicTrackModel],
+  sessions: [SessionModel]
+};
+const SYSTEM_CONFIG_KEYS = new Set(["storeSettings", "festivalTheme", "integrations"]);
 async function writeFullStateToMongo(state, options = {}) {
   if (!isMongoConnected()) return;
-  const syncMusic = options.syncMusic !== false;
-  const tasks = [
-    SystemConfigModel.updateOne(
-      { key: "singleton" },
-      {
-        $set: {
-          key: "singleton",
-          storeSettings: state.storeSettings,
-          festivalTheme: state.festivalTheme,
-          integrations: state.integrations
-        }
-      },
-      { upsert: true }
-    ),
-    syncCollection(UserModel, state.users),
-    syncCollection(MenuItemModel, state.menuItems),
-    syncCollection(OrderModel, state.orders),
-    syncCollection(CouponModel, state.coupons),
-    syncCollection(DeliveryPartnerModel, state.deliveryPartners),
-    syncCollection(DeliveryNoticeModel, state.deliveryNotices),
-    syncCollection(IngredientModel, state.ingredients),
-    syncCollection(RecipeMappingModel, state.recipes, "menuItemId"),
-    syncCollection(SupplierModel, state.suppliers),
-    syncCollection(ExpenseEntryModel, state.expenses),
-    syncCollection(AuditLogModel, state.auditLogs),
-    syncCollection(SupportTicketModel, state.supportTickets),
-    syncCollection(TapriStoryModel, state.stories),
-    syncCollection(PromoBannerModel, state.banners),
-    syncCollection(ReferralRecordModel, state.referrals),
-    syncCollection(CommunityPostModel, state.communityPosts),
-    syncCollection(IdeaModel, state.ideas),
-    syncCollection(ProjectModel, state.projects),
-    syncCollection(AgreementModel, state.agreements),
-    syncCollection(ChallengeModel, state.challenges),
-    syncCollection(DirectMessageModel, state.messages),
-    syncCollection(UserNotificationModel, state.notifications),
-    syncCollection(ActivityLogModel, state.activities),
-    syncCollection(HeroSlideModel, state.heroSlides),
-    syncCollection(SessionModel, state.sessions || [])
-  ];
-  if (syncMusic) {
-    tasks.push(syncCollection(MusicTrackModel, state.musicLibrary));
+  const targetCollections = Array.isArray(options.collections) && options.collections.length > 0
+    ? new Set(options.collections)
+    : null;
+  const syncMusic = targetCollections ? targetCollections.has("musicLibrary") : options.syncMusic !== false;
+  const tasks = [];
+  const shouldSyncConfig = !targetCollections || [...SYSTEM_CONFIG_KEYS].some((k) => targetCollections.has(k));
+  if (shouldSyncConfig && state.storeSettings && state.festivalTheme && state.integrations) {
+    tasks.push(
+      SystemConfigModel.updateOne(
+        { key: "singleton" },
+        {
+          $set: {
+            key: "singleton",
+            storeSettings: state.storeSettings,
+            festivalTheme: state.festivalTheme,
+            integrations: state.integrations
+          }
+        },
+        { upsert: true }
+      )
+    );
   }
-  await Promise.all(tasks);
+  for (const [key, spec] of Object.entries(COLLECTION_SYNC_SPECS)) {
+    if (key === "musicLibrary" && !syncMusic) continue;
+    if (targetCollections && !targetCollections.has(key)) continue;
+    if (!Array.isArray(state[key])) continue;
+    tasks.push(syncCollection(spec[0], state[key], spec[1] || "id"));
+  }
+  if (tasks.length > 0) {
+    await Promise.all(tasks);
+  }
 }
 async function readFullStateFromMongo() {
   if (!isMongoConnected()) return null;
@@ -1912,6 +1928,9 @@ async function readFullStateFromMongo() {
 class StoreManager {
   db;
   mongoSyncQueue = Promise.resolve();
+  persistQueue = Promise.resolve();
+  persistTimer = null;
+  persistDirty = false;
   constructor() {
     this.db = this.load();
   }
@@ -1954,21 +1973,69 @@ class StoreManager {
     this.persist(seed);
     return seed;
   }
+  schedulePersist() {
+    this.persistDirty = true;
+    if (this.persistTimer) return;
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      if (!this.persistDirty) return;
+      this.persistDirty = false;
+      this.persistQueue = this.persistQueue
+        .then(() => this.persistAsync(this.db))
+        .catch((err) => {
+          console.warn("[MERN DB] Disk persist error:", err instanceof Error ? err.message : err);
+        });
+    }, 250);
+  }
+  async flush() {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    if (this.persistDirty) {
+      this.persistDirty = false;
+      this.persist(this.db);
+    }
+    await Promise.allSettled([this.persistQueue, this.mongoSyncQueue]);
+  }
   save(options = {}) {
-    this.persist(this.db);
+    this.schedulePersist();
     if (isMongoConnected()) {
-      const syncMusic = Boolean(options.syncMusic);
-      const { musicLibrary, ...rest } = this.db;
-      const snapshot = JSON.parse(JSON.stringify(rest));
-      if (syncMusic) {
-        snapshot.musicLibrary = JSON.parse(JSON.stringify(musicLibrary || []));
+      const targetCollections = Array.isArray(options.collections) && options.collections.length > 0
+        ? options.collections
+        : null;
+      const syncMusic = targetCollections ? targetCollections.has("musicLibrary") : Boolean(options.syncMusic);
+      const snapshot = {};
+      if (targetCollections) {
+        for (const key of targetCollections) {
+          if (this.db[key] !== void 0) {
+            snapshot[key] = JSON.parse(JSON.stringify(this.db[key]));
+          }
+        }
+        if (targetCollections.some((k) => SYSTEM_CONFIG_KEYS.has(k))) {
+          snapshot.storeSettings = JSON.parse(JSON.stringify(this.db.storeSettings));
+          snapshot.festivalTheme = JSON.parse(JSON.stringify(this.db.festivalTheme));
+          snapshot.integrations = JSON.parse(JSON.stringify(this.db.integrations));
+        }
+      } else {
+        const { musicLibrary, ...rest } = this.db;
+        Object.assign(snapshot, JSON.parse(JSON.stringify(rest)));
+        if (syncMusic) {
+          snapshot.musicLibrary = JSON.parse(JSON.stringify(musicLibrary || []));
+        }
       }
       this.mongoSyncQueue = this.mongoSyncQueue
-        .then(() => writeFullStateToMongo(snapshot, { syncMusic }))
+        .then(() => writeFullStateToMongo(snapshot, { syncMusic, collections: targetCollections }))
         .catch((err) => {
           console.warn("[MERN DB] Sync write error:", err instanceof Error ? err.message : err);
         });
     }
+  }
+  async persistAsync(state) {
+    await fs.promises.mkdir(DATA_DIR, { recursive: true });
+    const tmpPath = `${DB_FILE}.tmp`;
+    await fs.promises.writeFile(tmpPath, JSON.stringify(state), "utf-8");
+    await fs.promises.rename(tmpPath, DB_FILE);
   }
   persist(state) {
     if (!fs.existsSync(DATA_DIR)) {
