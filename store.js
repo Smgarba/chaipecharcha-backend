@@ -2004,7 +2004,7 @@ class StoreManager {
       const targetCollections = Array.isArray(options.collections) && options.collections.length > 0
         ? options.collections
         : null;
-      const syncMusic = targetCollections ? targetCollections.has("musicLibrary") : Boolean(options.syncMusic);
+      const syncMusic = targetCollections ? targetCollections.includes("musicLibrary") : Boolean(options.syncMusic);
       const snapshot = {};
       if (targetCollections) {
         for (const key of targetCollections) {
