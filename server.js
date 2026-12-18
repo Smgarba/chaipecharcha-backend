@@ -175,11 +175,12 @@ function requireAdmin(req, res, next) {
   next();
 }
 function recordAudit(actor, action, target, details) {
+  if (!Array.isArray(store.db.auditLogs)) store.db.auditLogs = [];
   store.db.auditLogs.unshift({
     id: `aud_${crypto.randomUUID().slice(0, 8)}`,
-    actorId: actor.id,
-    actorName: actor.fullName,
-    actorRole: actor.role,
+    actorId: actor?.id,
+    actorName: actor?.fullName || "System",
+    actorRole: actor?.role || "system",
     action,
     target,
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
@@ -190,6 +191,7 @@ function recordAudit(actor, action, target, details) {
   }
 }
 function createNotification(userId, title, body, route) {
+  if (!Array.isArray(store.db.notifications)) store.db.notifications = [];
   store.db.notifications.unshift({
     id: `not_${crypto.randomUUID().slice(0, 8)}`,
     userId,
@@ -1379,7 +1381,7 @@ async function startServer() {
       "ORDER_PLACED",
       `Placed ${order.orderNumber} (\u20B9${order.totalAmount} \xB7 ${order.paymentMethod})`
     );
-    store.save({ collections: ORDER_HOT_COLLECTIONS });
+    store.save({ collections: appliedCouponObj ? [...ORDER_HOT_COLLECTIONS, "coupons"] : ORDER_HOT_COLLECTIONS });
     emitOrderEvent("order:created", order);
     res.status(201).json({ order, user: linkedUser ? sanitizeUser(linkedUser) : void 0 });
   });
@@ -2471,6 +2473,7 @@ async function startServer() {
       } else if (adminNote) {
         appendAdminMessage(adminNote);
       }
+      if (!Array.isArray(order.statusHistory)) order.statusHistory = [];
       order.statusHistory.push({ status: nextStatus, at: nowIso, note: adminNote || void 0 });
       if (nextStatus === "Ready" || nextStatus === "Out for Delivery") {
         order.kitchenDispatched = true;
@@ -2486,6 +2489,7 @@ async function startServer() {
       }
     } else if (adminNote) {
       appendAdminMessage(adminNote);
+      if (!Array.isArray(order.statusHistory)) order.statusHistory = [];
       order.statusHistory.push({ status: order.status, at: nowIso, note: adminNote });
       if (order.userId) {
         createNotification(
@@ -2505,8 +2509,8 @@ async function startServer() {
       if (!order.kitchenDispatchedAt) order.kitchenDispatchedAt = nowIso;
     }
     if (typeof req.body?.prepExtraMins === "number") {
-      order.prepExtraMins = Math.max(-10, Math.min(60, order.prepExtraMins + req.body.prepExtraMins));
-      order.etaMins = Math.max(5, order.etaMins + req.body.prepExtraMins);
+      order.prepExtraMins = Math.max(-10, Math.min(60, (order.prepExtraMins || 0) + req.body.prepExtraMins));
+      order.etaMins = Math.max(5, (order.etaMins || 15) + req.body.prepExtraMins);
     }
     if (req.body?.refundStatus) {
       order.refundStatus = req.body.refundStatus;
