@@ -627,9 +627,21 @@ async function startServer() {
   const emitOrdersUpdated = (orderId) => {
     io.emit("orders:updated", { at: Date.now(), ...(orderId ? { orderId } : {}) });
   };
+  const enrichOrderWithPartner = (order) => {
+    if (!order) return order;
+    if (!order.deliveryPartnerId) return order;
+    const partner = store.db.deliveryPartners.find((p) => p.id === order.deliveryPartnerId);
+    if (!partner) return order;
+    return {
+      ...order,
+      deliveryPartnerName: order.deliveryPartnerName || partner.name,
+      deliveryPartnerPhone: partner.phone || order.deliveryPartnerPhone,
+      deliveryPartnerVehicleNumber: partner.vehicleNumber || order.deliveryPartnerVehicleNumber
+    };
+  };
   const emitOrderEvent = (eventName, order, includeDeliveryStage = false) => {
     if (!order) return;
-    const payload = { order };
+    const payload = { order: enrichOrderWithPartner(order) };
     let targets = io.to("admin");
     if (order.userId) targets = targets.to(`user:${order.userId}`);
     if (order.deliveryPartnerId) targets = targets.to(`partner:${order.deliveryPartnerId}`);
@@ -1134,7 +1146,7 @@ async function startServer() {
     if (orderNumberQuery) {
       userOrders = userOrders.filter((o) => o.orderNumber.toUpperCase().includes(orderNumberQuery));
     }
-    res.json({ orders: userOrders });
+    res.json({ orders: userOrders.map(enrichOrderWithPartner) });
   });
   app.post("/api/orders", requireAuth, (req, res) => {
     const {
@@ -1913,8 +1925,11 @@ async function startServer() {
       if (nextPartner) {
         order.deliveryPartnerId = nextPartner.id;
         order.deliveryPartnerName = nextPartner.name;
+        order.deliveryPartnerPhone = nextPartner.phone;
+        order.deliveryPartnerVehicleNumber = nextPartner.vehicleNumber;
         order.deliveryStage = "Assigned";
         nextPartner.activeOrderIds.push(order.id);
+        if (!Array.isArray(order.statusHistory)) order.statusHistory = [];
         order.statusHistory.push({
           status: `Reassigned (${nextPartner.name})`,
           at: nowIso,
@@ -1923,7 +1938,10 @@ async function startServer() {
       } else {
         order.deliveryPartnerId = void 0;
         order.deliveryPartnerName = void 0;
+        order.deliveryPartnerPhone = void 0;
+        order.deliveryPartnerVehicleNumber = void 0;
         order.deliveryStage = "Unassigned";
+        if (!Array.isArray(order.statusHistory)) order.statusHistory = [];
         order.statusHistory.push({ status: "Unassigned", at: nowIso, note: `Rejected by ${partner.name}` });
       }
     } else {
@@ -2576,6 +2594,8 @@ async function startServer() {
     }
     order.deliveryPartnerId = partner.id;
     order.deliveryPartnerName = partner.name;
+    order.deliveryPartnerPhone = partner.phone;
+    order.deliveryPartnerVehicleNumber = partner.vehicleNumber;
     order.deliveryStage = "Assigned";
     order.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
     if (!partner.activeOrderIds.includes(order.id)) partner.activeOrderIds.push(order.id);
@@ -2588,7 +2608,7 @@ async function startServer() {
     store.save({ collections: ORDER_HOT_COLLECTIONS });
     io.emit("delivery:partners_updated", { partners: store.db.deliveryPartners });
     emitOrderEvent("order:updated", order, true);
-    res.json({ order });
+    res.json({ order: enrichOrderWithPartner(order) });
   };
   app.post("/api/admin/orders/:id/assign", requireAuth, requireAdmin, handleAssignRider);
   app.post("/api/admin/orders/:id/assign-rider", requireAuth, requireAdmin, handleAssignRider);
