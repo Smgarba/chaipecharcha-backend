@@ -18,7 +18,14 @@ import {
   store,
   verifyPassword
 } from "./store.js";
-const BACKEND_ONLY = process.argv.includes("--backend-only") || process.env.BACKEND_ONLY === "true";
+const BACKEND_ONLY = Boolean(
+  process.argv.includes("--backend-only") ||
+  process.env.BACKEND_ONLY === "true" ||
+  process.env.RENDER ||
+  process.env.RENDER_SERVICE_ID ||
+  process.env.RAILWAY_ENVIRONMENT ||
+  process.env.FLY_APP_NAME
+);
 const PORT = Number(process.env.PORT) || (BACKEND_ONLY ? 4e3 : 3e3);
 const SESSION_COOKIE_NAME = "itn_session";
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
@@ -307,7 +314,7 @@ function computeCouponDiscount(coupon, items, subtotal, userId, phone) {
   return { valid: true, discount: Math.min(coupon.value, subtotal), cashbackCoins: 0 };
 }
 async function startServer() {
-  await store.initDatabase();
+  let dbReady = false;
   const app = express();
   app.set("trust proxy", 1);
   const normalizeOriginValue = (raw) => {
@@ -324,13 +331,19 @@ async function startServer() {
     }
     return "";
   };
+  const DEFAULT_FRONTEND_ORIGINS = [
+    "https://chaipecharcha-kappa.vercel.app"
+  ];
   const configuredOrigins = Array.from(
     new Set(
       [
+        ...DEFAULT_FRONTEND_ORIGINS,
         process.env.FRONTEND_URL || "",
         process.env.CORS_ORIGINS || "",
         process.env.ALLOWED_ORIGINS || "",
-        process.env.APP_URL || ""
+        process.env.APP_URL || "",
+        process.env.VITE_FRONTEND_URL || "",
+        process.env.VITE_SITE_URL || ""
       ]
         .flatMap((val) => val.split(","))
         .map(normalizeOriginValue)
@@ -346,7 +359,16 @@ async function startServer() {
     const normalizedOrigin = normalizeOriginValue(reqOrigin);
     if (!normalizedOrigin) return false;
     const isLocalOrigin = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalizedOrigin);
-    const isSameHost = Boolean(reqHost) && normalizedOrigin.endsWith(`://${reqHost}`);
+    let isSameHost = false;
+    if (reqHost && typeof reqHost === "string") {
+      try {
+        const cleanHost = reqHost.split(",")[0].trim().toLowerCase();
+        const originHost = new URL(normalizedOrigin).host.toLowerCase();
+        isSameHost = Boolean(cleanHost) && originHost === cleanHost;
+      } catch {
+        isSameHost = false;
+      }
+    }
     return configuredOrigins.includes(normalizedOrigin) || isLocalOrigin || isSameHost;
   };
   app.use((req, res, next) => {
@@ -358,7 +380,7 @@ async function startServer() {
         res.setHeader("Access-Control-Allow-Origin", reqOrigin);
         res.setHeader("Access-Control-Allow-Credentials", "true");
         res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
-        res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization");
+        res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,Accept,X-Requested-With");
         res.setHeader("Access-Control-Max-Age", "86400");
       } else if (!blockedOriginLogged.has(reqOrigin)) {
         blockedOriginLogged.add(reqOrigin);
@@ -366,9 +388,147 @@ async function startServer() {
       }
     }
     if (req.method === "OPTIONS") {
+      if (reqOrigin && !isOriginAllowed(reqOrigin, reqHost)) {
+        res.status(403).json({ error: "Origin not allowed by CORS policy." });
+        return;
+      }
       res.status(204).end();
       return;
     }
+    next();
+  });
+  app.get("/api/health", (_req, res) => {
+    res.json({
+      ok: true,
+      service: "chai-pe-charcha-itn-api",
+      stack: "MERN",
+      mode: BACKEND_ONLY ? "backend-only" : process.env.NODE_ENV || "development",
+      dbReady,
+      db: getMongoStatus(),
+      uptimeSec: Math.round(process.uptime()),
+      time: (/* @__PURE__ */ new Date()).toISOString()
+    });
+  });
+  let lastApiBaseUrl = process.env.RENDER_EXTERNAL_URL ? process.env.RENDER_EXTERNAL_URL.replace(/\/+$/, "") : "";
+  const getMediaBaseUrl = (req) => {
+    if (req) {
+      const host = String(req.get("x-forwarded-host") || req.get("host") || "").split(",")[0].trim();
+      const proto = String(req.get("x-forwarded-proto") || req.protocol || "https").split(",")[0].trim();
+      if (host) {
+        const resolved = `${proto}://${host}`.replace(/\/+$/, "");
+        lastApiBaseUrl = resolved;
+        return resolved;
+      }
+    }
+    return lastApiBaseUrl;
+  };
+  const isDataUri = (val) => typeof val === "string" && val.startsWith("data:");
+  const isSelfMediaUrl = (val) => typeof val === "string" && /\/api\/media\/(slide|menu|music|story)\//.test(val);
+  const toClientSlide = (slide, baseUrl) => {
+    if (!slide) return slide;
+    if (isDataUri(slide.imageUrl)) {
+      return { ...slide, imageUrl: `${baseUrl}/api/media/slide/${encodeURIComponent(slide.id)}` };
+    }
+    return slide;
+  };
+  const toClientMenuItem = (item, baseUrl) => {
+    if (!item) return item;
+    if (isDataUri(item.imageUrl)) {
+      return { ...item, imageUrl: `${baseUrl}/api/media/menu/${encodeURIComponent(item.id)}` };
+    }
+    return item;
+  };
+  const toClientTrack = (track, baseUrl) => {
+    if (!track) return track;
+    if (isDataUri(track.audioDataUrl)) {
+      return { ...track, audioDataUrl: `${baseUrl}/api/media/music/${encodeURIComponent(track.id)}` };
+    }
+    return track;
+  };
+  const toClientStory = (story, baseUrl) => {
+    if (!story) return story;
+    let out = story;
+    if (isDataUri(story.imageUrl)) {
+      out = { ...out, imageUrl: `${baseUrl}/api/media/story/${encodeURIComponent(story.id)}` };
+    }
+    if (isDataUri(story.audioDataUrl)) {
+      out = { ...out, audioDataUrl: `${baseUrl}/api/media/story/${encodeURIComponent(story.id)}/audio` };
+    }
+    return out;
+  };
+  const ALLOWED_SERVE_MEDIA_MIME = /^(image\/(png|jpeg|jpg|webp|gif|avif)|audio\/[a-z0-9.+-]+|video\/[a-z0-9.+-]+)$/i;
+  const sendStoredMedia = (req, res, rawUrl, allowRange = false) => {
+    if (!rawUrl || typeof rawUrl !== "string") {
+      res.status(404).json({ error: "Media not found." });
+      return;
+    }
+    if (/^https?:\/\//i.test(rawUrl)) {
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+          res.redirect(302, parsed.toString());
+          return;
+        }
+      } catch {
+      }
+      res.status(404).json({ error: "Invalid media URL." });
+      return;
+    }
+    const match = rawUrl.match(/^data:([^;]+);base64,(.+)$/s);
+    if (!match) {
+      res.status(404).json({ error: "Unsupported media format." });
+      return;
+    }
+    const mimeType = match[1].trim().toLowerCase();
+    if (!ALLOWED_SERVE_MEDIA_MIME.test(mimeType)) {
+      res.status(415).json({ error: "Unsupported media MIME type." });
+      return;
+    }
+    const buf = Buffer.from(match[2], "base64");
+    res.setHeader("Content-Type", mimeType === "image/jpg" ? "image/jpeg" : mimeType);
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    if (allowRange) {
+      res.setHeader("Accept-Ranges", "bytes");
+      const range = req.headers.range;
+      if (range && /^bytes=\d*-\d*$/.test(range)) {
+        const [startStr, endStr] = range.replace("bytes=", "").split("-");
+        const start = startStr ? Number.parseInt(startStr, 10) : 0;
+        const end = endStr ? Number.parseInt(endStr, 10) : buf.length - 1;
+        if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end >= start && end < buf.length) {
+          res.status(206);
+          res.setHeader("Content-Range", `bytes ${start}-${end}/${buf.length}`);
+          res.setHeader("Content-Length", String(end - start + 1));
+          res.end(buf.subarray(start, end + 1));
+          return;
+        }
+      }
+    }
+    res.setHeader("Content-Length", String(buf.length));
+    res.end(buf);
+  };
+  app.get("/api/media/slide/:id", (req, res) => {
+    const slide = store.db.heroSlides.find((s) => s.id === req.params.id);
+    sendStoredMedia(req, res, slide?.imageUrl, false);
+  });
+  app.get("/api/media/menu/:id", (req, res) => {
+    const item = store.db.menuItems.find((m) => m.id === req.params.id);
+    sendStoredMedia(req, res, item?.imageUrl, false);
+  });
+  app.get("/api/media/music/:id", (req, res) => {
+    const track = store.db.musicLibrary.find((t) => t.id === req.params.id);
+    sendStoredMedia(req, res, track?.audioDataUrl, true);
+  });
+  app.get("/api/media/story/:id", (req, res) => {
+    const story = store.db.stories.find((s) => s.id === req.params.id);
+    sendStoredMedia(req, res, story?.imageUrl, false);
+  });
+  app.get("/api/media/story/:id/audio", (req, res) => {
+    const story = store.db.stories.find((s) => s.id === req.params.id);
+    sendStoredMedia(req, res, story?.audioDataUrl, true);
+  });
+  app.use((req, _res, next) => {
+    getMediaBaseUrl(req);
     next();
   });
   app.use(express.json({ limit: "16mb" }));
@@ -380,9 +540,15 @@ async function startServer() {
         if (!origin || isOriginAllowed(origin, null)) {
           callback(null, true);
         } else {
+          if (!blockedOriginLogged.has(`ws:${origin}`)) {
+            blockedOriginLogged.add(`ws:${origin}`);
+            console.warn(`[CORS] Blocked Socket.IO origin "${origin}". Add it to FRONTEND_URL in your backend environment.`);
+          }
           callback(new Error(`CORS blocked Socket.IO origin: ${origin}`));
         }
       },
+      methods: ["GET", "POST"],
+      allowedHeaders: ["Content-Type", "Authorization"],
       credentials: true
     }
   });
@@ -419,15 +585,6 @@ async function startServer() {
   const emitOrdersUpdated = () => {
     io.emit("orders:updated", { at: Date.now() });
   };
-  app.get("/api/health", (_req, res) => {
-    res.json({
-      ok: true,
-      stack: "MERN",
-      service: "chai-pe-charcha-itn",
-      db: getMongoStatus(),
-      time: (/* @__PURE__ */ new Date()).toISOString()
-    });
-  });
   app.get("/api/auth/me", (req, res) => {
     if (!req.authUser) {
       res.json({ user: null });
@@ -833,14 +990,19 @@ async function startServer() {
   app.get("/api/bootstrap", (req, res) => {
     const viewerId = req.authUser?.id;
     const viewerPhone = req.authUser?.phone;
+    const baseUrl = getMediaBaseUrl(req);
+    res.setHeader("Cache-Control", "no-store");
     res.json({
       storeSettings: store.db.storeSettings,
       festivalTheme: store.db.festivalTheme,
       festivalPresets: Object.values(FESTIVAL_PRESETS),
-      heroSlides: store.db.heroSlides.filter((s) => s.active).sort((a, b) => a.sortOrder - b.sortOrder),
-      musicLibrary: store.db.musicLibrary,
-      menuItems: store.db.menuItems,
-      stories: store.db.stories.filter(isStoryVisibleOnFeed),
+      heroSlides: store.db.heroSlides
+        .filter((s) => s.active)
+        .sort((a, b) => a.sortOrder - b.sortOrder)
+        .map((s) => toClientSlide(s, baseUrl)),
+      musicLibrary: store.db.musicLibrary.map((t) => toClientTrack(t, baseUrl)),
+      menuItems: store.db.menuItems.map((m) => toClientMenuItem(m, baseUrl)),
+      stories: store.db.stories.filter(isStoryVisibleOnFeed).map((st) => toClientStory(st, baseUrl)),
       banners: store.db.banners.filter((b) => b.active),
       publicCoupons: store.db.coupons
         .filter((c) => c.active && !(viewerId && hasUserRedeemedCoupon(c, viewerId, viewerPhone)))
@@ -1393,8 +1555,9 @@ async function startServer() {
     store.db.stories.unshift(story);
     recordActivity(io, req.authUser, "charcha", "STORY_PUBLISHED", `Published story "${story.title}"`);
     store.save();
-    io.emit("stories:updated", { stories: store.db.stories.filter(isStoryVisibleOnFeed) });
-    res.status(201).json({ story });
+    const baseUrl = getMediaBaseUrl(req);
+    io.emit("stories:updated", { stories: store.db.stories.filter(isStoryVisibleOnFeed).map((st) => toClientStory(st, baseUrl)) });
+    res.status(201).json({ story: toClientStory(story, baseUrl) });
   });
   app.post("/api/stories/:id/seen", (req, res) => {
     const story = store.db.stories.find((s) => s.id === req.params.id);
@@ -1422,8 +1585,9 @@ async function startServer() {
       story.likes.splice(idx, 1);
     }
     store.save();
-    io.emit("stories:updated", { stories: store.db.stories.filter(isStoryVisibleOnFeed) });
-    res.json({ story });
+    const baseUrl = getMediaBaseUrl(req);
+    io.emit("stories:updated", { stories: store.db.stories.filter(isStoryVisibleOnFeed).map((st) => toClientStory(st, baseUrl)) });
+    res.json({ story: toClientStory(story, baseUrl) });
   });
   app.patch("/api/stories/:id", requireAuth, (req, res) => {
     const story = store.db.stories.find((s) => s.id === req.params.id);
@@ -1436,7 +1600,7 @@ async function startServer() {
     if (typeof req.body?.caption === "string") story.caption = req.body.caption.trim();
     if (typeof req.body?.overlayText === "string") story.overlayText = req.body.overlayText.trim() || void 0;
     if (typeof req.body?.visualTheme === "string") story.visualTheme = req.body.visualTheme;
-    if (typeof req.body?.imageUrl === "string") {
+    if (typeof req.body?.imageUrl === "string" && !isSelfMediaUrl(req.body.imageUrl)) {
       story.imageUrl = req.body.imageUrl || void 0;
       story.mediaType = req.body.imageUrl ? "photo" : "illustration";
     }
@@ -1457,8 +1621,9 @@ async function startServer() {
     story.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
     recordActivity(io, req.authUser, "charcha", "STORY_UPDATED", `Updated story "${story.title}"`);
     store.save();
-    io.emit("stories:updated", { stories: store.db.stories.filter(isStoryVisibleOnFeed) });
-    res.json({ story });
+    const baseUrl = getMediaBaseUrl(req);
+    io.emit("stories:updated", { stories: store.db.stories.filter(isStoryVisibleOnFeed).map((st) => toClientStory(st, baseUrl)) });
+    res.json({ story: toClientStory(story, baseUrl) });
   });
   app.delete("/api/stories/:id", requireAuth, (req, res) => {
     const story = store.db.stories.find((s) => s.id === req.params.id);
@@ -1477,7 +1642,8 @@ async function startServer() {
     }
     recordActivity(io, req.authUser, "charcha", "STORY_DELETED", `Removed story "${story.title}" from feed`);
     store.save();
-    io.emit("stories:updated", { stories: store.db.stories.filter(isStoryVisibleOnFeed) });
+    const baseUrl = getMediaBaseUrl(req);
+    io.emit("stories:updated", { stories: store.db.stories.filter(isStoryVisibleOnFeed).map((st) => toClientStory(st, baseUrl)) });
     res.json({ ok: true });
   });
   app.get("/api/support/tickets", (req, res) => {
@@ -1744,16 +1910,17 @@ async function startServer() {
     emitOrdersUpdated();
     res.json({ order, partner });
   });
-  app.get("/api/admin/overview", requireAuth, requireAdmin, (_req, res) => {
+  app.get("/api/admin/overview", requireAuth, requireAdmin, (req, res) => {
+    const baseUrl = getMediaBaseUrl(req);
     res.json({
       storeSettings: store.db.storeSettings,
       festivalTheme: store.db.festivalTheme,
       festivalPresets: Object.values(FESTIVAL_PRESETS),
-      heroSlides: store.db.heroSlides.sort((a, b) => a.sortOrder - b.sortOrder),
-      musicLibrary: store.db.musicLibrary,
+      heroSlides: store.db.heroSlides.slice().sort((a, b) => a.sortOrder - b.sortOrder).map((s) => toClientSlide(s, baseUrl)),
+      musicLibrary: store.db.musicLibrary.map((t) => toClientTrack(t, baseUrl)),
       integrations: store.db.integrations,
       orders: store.db.orders,
-      menuItems: store.db.menuItems,
+      menuItems: store.db.menuItems.map((m) => toClientMenuItem(m, baseUrl)),
       ingredients: store.db.ingredients,
       recipes: store.db.recipes,
       suppliers: store.db.suppliers,
@@ -1763,7 +1930,7 @@ async function startServer() {
       expenses: store.db.expenses,
       auditLogs: store.db.auditLogs,
       supportTickets: store.db.supportTickets,
-      stories: store.db.stories,
+      stories: store.db.stories.map((st) => toClientStory(st, baseUrl)),
       banners: store.db.banners,
       users: store.db.users.map(sanitizeUser),
       posts: store.db.communityPosts,
@@ -1894,8 +2061,9 @@ async function startServer() {
     store.db.heroSlides.push(slide);
     recordAudit(req.authUser, "SLIDE_CREATED", slide.title, "Added hero slide");
     store.save();
-    io.emit("slides:updated", { heroSlides: store.db.heroSlides.filter((s) => s.active) });
-    res.status(201).json({ slide });
+    const baseUrl = getMediaBaseUrl(req);
+    io.emit("slides:updated", { heroSlides: store.db.heroSlides.filter((s) => s.active).map((s) => toClientSlide(s, baseUrl)) });
+    res.status(201).json({ slide: toClientSlide(slide, baseUrl) });
   });
   app.patch("/api/admin/slides/:id", requireAuth, requireAdmin, (req, res) => {
     const slide = store.db.heroSlides.find((s) => s.id === req.params.id);
@@ -1903,15 +2071,19 @@ async function startServer() {
     if (typeof req.body?.title === "string") slide.title = req.body.title.trim();
     if (typeof req.body?.subtitle === "string") slide.subtitle = req.body.subtitle.trim();
     if (typeof req.body?.active === "boolean") slide.active = req.body.active;
-    if (typeof req.body?.imageUrl === "string") slide.imageUrl = req.body.imageUrl;
+    if (typeof req.body?.imageUrl === "string" && !isSelfMediaUrl(req.body.imageUrl)) {
+      slide.imageUrl = req.body.imageUrl;
+    }
     store.save();
-    io.emit("slides:updated", { heroSlides: store.db.heroSlides.filter((s) => s.active) });
-    res.json({ slide });
+    const baseUrl = getMediaBaseUrl(req);
+    io.emit("slides:updated", { heroSlides: store.db.heroSlides.filter((s) => s.active).map((s) => toClientSlide(s, baseUrl)) });
+    res.json({ slide: toClientSlide(slide, baseUrl) });
   });
   app.delete("/api/admin/slides/:id", requireAuth, requireAdmin, (req, res) => {
     store.db.heroSlides = store.db.heroSlides.filter((s) => s.id !== req.params.id);
     store.save();
-    io.emit("slides:updated", { heroSlides: store.db.heroSlides.filter((s) => s.active) });
+    const baseUrl = getMediaBaseUrl(req);
+    io.emit("slides:updated", { heroSlides: store.db.heroSlides.filter((s) => s.active).map((s) => toClientSlide(s, baseUrl)) });
     res.json({ ok: true });
   });
   app.post("/api/admin/music", requireAuth, requireAdmin, (req, res) => {
@@ -1952,14 +2124,16 @@ async function startServer() {
     };
     store.db.musicLibrary.unshift(track);
     recordAudit(req.authUser, "MUSIC_UPLOADED", track.title, `${track.category}`);
-    store.save();
-    io.emit("music:updated", { musicLibrary: store.db.musicLibrary });
-    res.status(201).json({ track });
+    store.save({ syncMusic: true });
+    const baseUrl = getMediaBaseUrl(req);
+    io.emit("music:updated", { musicLibrary: store.db.musicLibrary.map((t) => toClientTrack(t, baseUrl)) });
+    res.status(201).json({ track: toClientTrack(track, baseUrl) });
   });
   app.delete("/api/admin/music/:id", requireAuth, requireAdmin, (req, res) => {
     store.db.musicLibrary = store.db.musicLibrary.filter((t) => t.id !== req.params.id);
-    store.save();
-    io.emit("music:updated", { musicLibrary: store.db.musicLibrary });
+    store.save({ syncMusic: true });
+    const baseUrl = getMediaBaseUrl(req);
+    io.emit("music:updated", { musicLibrary: store.db.musicLibrary.map((t) => toClientTrack(t, baseUrl)) });
     res.json({ ok: true });
   });
   const ALLOWED_SOCIAL_PLATFORMS = /* @__PURE__ */ new Set([
@@ -2475,8 +2649,9 @@ async function startServer() {
     store.db.menuItems.push(item);
     recordAudit(req.authUser, "MENU_CREATED", item.name, `\u20B9${item.price} (${item.sku})`);
     store.save();
-    io.emit("menu:updated", { menuItems: store.db.menuItems });
-    res.status(201).json({ item });
+    const baseUrl = getMediaBaseUrl(req);
+    io.emit("menu:updated", { menuItems: store.db.menuItems.map((m) => toClientMenuItem(m, baseUrl)) });
+    res.status(201).json({ item: toClientMenuItem(item, baseUrl) });
   });
   app.patch("/api/admin/menu/:id", requireAuth, requireAdmin, (req, res) => {
     const item = store.db.menuItems.find((m) => m.id === req.params.id);
@@ -2507,7 +2682,7 @@ async function startServer() {
     if (typeof body.isBestSeller === "boolean") item.isBestSeller = body.isBestSeller;
     if (body.startTime !== void 0) item.startTime = sanitizeTimeHHMM(body.startTime);
     if (body.endTime !== void 0) item.endTime = sanitizeTimeHHMM(body.endTime);
-    if (body.imageUrl !== void 0) {
+    if (body.imageUrl !== void 0 && !isSelfMediaUrl(body.imageUrl)) {
       const cleanImg = sanitizeMenuImageUrl(body.imageUrl);
       item.imageUrl = cleanImg;
     }
@@ -2518,8 +2693,9 @@ async function startServer() {
     }
     recordAudit(req.authUser, "MENU_UPDATED", item.name, `Price \u20B9${item.price}, Avail=${item.isAvailable}`);
     store.save();
-    io.emit("menu:updated", { menuItems: store.db.menuItems });
-    res.json({ item });
+    const baseUrl = getMediaBaseUrl(req);
+    io.emit("menu:updated", { menuItems: store.db.menuItems.map((m) => toClientMenuItem(m, baseUrl)) });
+    res.json({ item: toClientMenuItem(item, baseUrl) });
   });
   app.delete("/api/admin/menu/:id", requireAuth, requireAdmin, (req, res) => {
     const existing = store.db.menuItems.find((m) => m.id === req.params.id);
@@ -2527,7 +2703,8 @@ async function startServer() {
     store.db.menuItems = store.db.menuItems.filter((m) => m.id !== req.params.id);
     recordAudit(req.authUser, "MENU_DELETED", existing.name, `Removed ${existing.sku}`);
     store.save();
-    io.emit("menu:updated", { menuItems: store.db.menuItems });
+    const baseUrl = getMediaBaseUrl(req);
+    io.emit("menu:updated", { menuItems: store.db.menuItems.map((m) => toClientMenuItem(m, baseUrl)) });
     res.json({ ok: true, id: existing.id });
   });
   app.post("/api/admin/menu/bulk-price", requireAuth, requireAdmin, (req, res) => {
@@ -2539,8 +2716,10 @@ async function startServer() {
     for (const item of store.db.menuItems) item.price = Math.max(10, Math.round(item.price * (1 + pct / 100)));
     recordAudit(req.authUser, "MENU_BULK_PRICE", "All Items", `${pct > 0 ? "+" : ""}${pct}% adjustment`);
     store.save();
-    io.emit("menu:updated", { menuItems: store.db.menuItems });
-    res.json({ menuItems: store.db.menuItems });
+    const baseUrl = getMediaBaseUrl(req);
+    const clientItems = store.db.menuItems.map((m) => toClientMenuItem(m, baseUrl));
+    io.emit("menu:updated", { menuItems: clientItems });
+    res.json({ menuItems: clientItems });
   });
   app.patch("/api/admin/ingredients/:id", requireAuth, requireAdmin, (req, res) => {
     const ing = store.db.ingredients.find((i) => i.id === req.params.id);
@@ -3476,6 +3655,7 @@ ${urls.map(
         ok: true,
         mode: "backend-only",
         stack: "MERN",
+        dbReady,
         db: getMongoStatus(),
         service: "chai-pe-charcha-itn-api"
       });
@@ -3484,7 +3664,10 @@ ${urls.map(
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       configFile: path.resolve(process.cwd(), "vite.config.js"),
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === "true" ? false : { server }
+      },
       appType: "spa"
     });
     app.use(vite.middlewares);
@@ -3492,12 +3675,38 @@ ${urls.map(
     app.use(express.static(distDir));
     app.get("*", (_req, res) => res.sendFile(path.join(distDir, "index.html")));
   }
+  app.use((err, _req, res, _next) => {
+    if (err && (err.type === "entity.too.large" || err.status === 413)) {
+      res.status(413).json({ error: "Payload too large. Please upload an audio file under 10 MB." });
+      return;
+    }
+    if (err && err instanceof SyntaxError && "body" in err) {
+      res.status(400).json({ error: "Invalid JSON request body." });
+      return;
+    }
+    console.error("[API Error]", err instanceof Error ? err.message : err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: "Internal server error." });
+    }
+  });
   server.listen(PORT, "0.0.0.0", () => {
     console.log(
       `Chai Pe Charcha \u2014 Powered by ITN ${BACKEND_ONLY ? "API backend" : "server"} listening on http://0.0.0.0:${PORT}`
     );
+    store
+      .initDatabase()
+      .then((mode) => {
+        dbReady = true;
+        console.log(`[MERN DB] Ready (mode: ${mode}).`);
+      })
+      .catch((err) => {
+        console.warn("[MERN DB] Background init warning:", err instanceof Error ? err.message : err);
+      });
   });
 }
+process.on("unhandledRejection", (reason) => {
+  console.error("[UnhandledRejection]", reason instanceof Error ? reason.message : reason);
+});
 startServer().catch((err) => {
   console.error("Fatal server startup error:", err);
   process.exit(1);
