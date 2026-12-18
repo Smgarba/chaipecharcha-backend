@@ -1765,9 +1765,10 @@ async function syncCollection(model, items, keyField = "id") {
   }));
   await model.bulkWrite(ops, { ordered: false });
 }
-async function writeFullStateToMongo(state) {
+async function writeFullStateToMongo(state, options = {}) {
   if (!isMongoConnected()) return;
-  await Promise.all([
+  const syncMusic = options.syncMusic !== false;
+  const tasks = [
     SystemConfigModel.updateOne(
       { key: "singleton" },
       {
@@ -1804,9 +1805,12 @@ async function writeFullStateToMongo(state) {
     syncCollection(UserNotificationModel, state.notifications),
     syncCollection(ActivityLogModel, state.activities),
     syncCollection(HeroSlideModel, state.heroSlides),
-    syncCollection(MusicTrackModel, state.musicLibrary),
     syncCollection(SessionModel, state.sessions || [])
-  ]);
+  ];
+  if (syncMusic) {
+    tasks.push(syncCollection(MusicTrackModel, state.musicLibrary));
+  }
+  await Promise.all(tasks);
 }
 async function readFullStateFromMongo() {
   if (!isMongoConnected()) return null;
@@ -1950,13 +1954,20 @@ class StoreManager {
     this.persist(seed);
     return seed;
   }
-  save() {
+  save(options = {}) {
     this.persist(this.db);
     if (isMongoConnected()) {
-      const snapshot = JSON.parse(JSON.stringify(this.db));
-      this.mongoSyncQueue = this.mongoSyncQueue.then(() => writeFullStateToMongo(snapshot)).catch((err) => {
-        console.warn("[MERN DB] Sync write error:", err instanceof Error ? err.message : err);
-      });
+      const syncMusic = Boolean(options.syncMusic);
+      const { musicLibrary, ...rest } = this.db;
+      const snapshot = JSON.parse(JSON.stringify(rest));
+      if (syncMusic) {
+        snapshot.musicLibrary = JSON.parse(JSON.stringify(musicLibrary || []));
+      }
+      this.mongoSyncQueue = this.mongoSyncQueue
+        .then(() => writeFullStateToMongo(snapshot, { syncMusic }))
+        .catch((err) => {
+          console.warn("[MERN DB] Sync write error:", err instanceof Error ? err.message : err);
+        });
     }
   }
   persist(state) {
@@ -1964,7 +1975,7 @@ class StoreManager {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
     const tmpPath = `${DB_FILE}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), "utf-8");
+    fs.writeFileSync(tmpPath, JSON.stringify(state), "utf-8");
     fs.renameSync(tmpPath, DB_FILE);
   }
 }
