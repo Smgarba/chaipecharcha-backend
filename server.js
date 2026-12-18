@@ -2414,6 +2414,7 @@ async function startServer() {
     } else {
       order.paymentDeclinedMessage = void 0;
     }
+    if (!Array.isArray(order.statusHistory)) order.statusHistory = [];
     order.statusHistory.push({
       status: `Payment ${status}`,
       at: order.updatedAt,
@@ -2544,6 +2545,7 @@ async function startServer() {
       order.status = "Ready";
     }
     order.updatedAt = nowIso;
+    if (!Array.isArray(order.statusHistory)) order.statusHistory = [];
     order.statusHistory.push({
       status: "Dispatched from Kitchen",
       at: nowIso,
@@ -2577,7 +2579,11 @@ async function startServer() {
     order.deliveryStage = "Assigned";
     order.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
     if (!partner.activeOrderIds.includes(order.id)) partner.activeOrderIds.push(order.id);
-    order.statusHistory.push({ status: `Assigned to ${partner.name}`, at: order.updatedAt });
+    if (!Array.isArray(order.statusHistory)) order.statusHistory = [];
+    order.statusHistory.push({
+      status: `Assigned to ${partner.name}`,
+      at: order.updatedAt
+    });
     recordAudit(req.authUser, "RIDER_ASSIGNED", order.orderNumber, `Assigned ${partner.name}`);
     store.save({ collections: ORDER_HOT_COLLECTIONS });
     io.emit("delivery:partners_updated", { partners: store.db.deliveryPartners });
@@ -3729,7 +3735,7 @@ ${urls.map(
       res.status(400).json({ error: "Invalid JSON request body." });
       return;
     }
-    console.error("[API Error]", err instanceof Error ? err.message : err);
+    console.error("[API Error]", err instanceof Error ? err.stack || err.message : err);
     if (!res.headersSent) {
       res.status(500).json({ error: "Internal server error." });
     }
