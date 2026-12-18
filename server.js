@@ -126,29 +126,32 @@ function issuePersistentSession(userId) {
   });
   return token;
 }
+function resolveUserFromToken(token) {
+  if (!token || typeof token !== "string") return { user: null, recovered: false };
+  const payload = verifyToken(token);
+  if (payload) {
+    const found = store.db.users.find((u) => u.id === payload.uid);
+    if (found && !found.isBlocked) return { user: found, recovered: false };
+  } else if (Array.isArray(store.db.sessions)) {
+    const tokenDigest = hashSessionToken(token);
+    const sess = store.db.sessions.find(
+      (s) => s.tokenHash === tokenDigest && Number(s.expiresAt) > Date.now()
+    );
+    if (sess) {
+      const found = store.db.users.find((u) => u.id === sess.userId);
+      if (found && !found.isBlocked) return { user: found, recovered: true };
+    }
+  }
+  return { user: null, recovered: false };
+}
 function attachUser(req, _res, next) {
   const token = extractToken(req);
   if (token) {
-    const payload = verifyToken(token);
-    if (payload) {
-      const found = store.db.users.find((u) => u.id === payload.uid);
-      if (found && !found.isBlocked) {
-        req.authUser = found;
-        req.authToken = token;
-      }
-    } else if (Array.isArray(store.db.sessions)) {
-      const tokenDigest = hashSessionToken(token);
-      const sess = store.db.sessions.find(
-        (s) => s.tokenHash === tokenDigest && Number(s.expiresAt) > Date.now()
-      );
-      if (sess) {
-        const found = store.db.users.find((u) => u.id === sess.userId);
-        if (found && !found.isBlocked) {
-          req.authUser = found;
-          req.authToken = token;
-          req.sessionRecovered = true;
-        }
-      }
+    const resolved = resolveUserFromToken(token);
+    if (resolved.user) {
+      req.authUser = resolved.user;
+      req.authToken = token;
+      if (resolved.recovered) req.sessionRecovered = true;
     }
   }
   next();
@@ -567,14 +570,50 @@ async function startServer() {
   const broadcastUserStats = () => {
     io.emit("stats:users", getLiveUserStats());
   };
+  const resolveSocketUser = (socket, explicitToken) => {
+    const cookies = parseCookies(socket.handshake.headers?.cookie);
+    const token =
+      explicitToken ||
+      socket.handshake.auth?.token ||
+      (typeof socket.handshake.headers?.authorization === "string" &&
+      socket.handshake.headers.authorization.startsWith("Bearer ")
+        ? socket.handshake.headers.authorization.slice(7).trim()
+        : "") ||
+      cookies[SESSION_COOKIE_NAME] ||
+      "";
+    return resolveUserFromToken(token).user;
+  };
   io.on("connection", (socket) => {
+    const socketUser = resolveSocketUser(socket);
+    if (socketUser) {
+      socket.data.userId = socketUser.id;
+      socket.data.isAdmin = isAdminRole(socketUser.role);
+      socket.join(`user:${socketUser.id}`);
+      if (socket.data.isAdmin) {
+        socket.join("admin");
+      }
+    }
     activeSocketIds.add(socket.id);
     broadcastUserStats();
     socket.on("disconnect", () => {
       activeSocketIds.delete(socket.id);
       broadcastUserStats();
     });
-    socket.on("join:admin", () => socket.join("admin"));
+    socket.on("join:user", (payload) => {
+      const user = socketUser || resolveSocketUser(socket, payload?.token);
+      if (user) {
+        socket.data.userId = user.id;
+        socket.data.isAdmin = isAdminRole(user.role);
+        socket.join(`user:${user.id}`);
+      }
+    });
+    socket.on("join:admin", (payload) => {
+      const user = socket.data.isAdmin ? socketUser : resolveSocketUser(socket, payload?.token);
+      if (socket.data.isAdmin || (user && isAdminRole(user.role))) {
+        socket.data.isAdmin = true;
+        socket.join("admin");
+      }
+    });
     socket.on("join:partner", (partnerId) => {
       if (partnerId) socket.join(`partner:${partnerId}`);
     });
@@ -582,8 +621,21 @@ async function startServer() {
       if (ticketId) socket.join(`ticket:${ticketId}`);
     });
   });
-  const emitOrdersUpdated = () => {
-    io.emit("orders:updated", { at: Date.now() });
+  const ORDER_HOT_COLLECTIONS = ["orders", "auditLogs", "notifications", "activities", "users", "deliveryPartners"];
+  const emitOrdersUpdated = (orderId) => {
+    io.emit("orders:updated", { at: Date.now(), ...(orderId ? { orderId } : {}) });
+  };
+  const emitOrderEvent = (eventName, order, includeDeliveryStage = false) => {
+    if (!order) return;
+    const payload = { order };
+    let targets = io.to("admin");
+    if (order.userId) targets = targets.to(`user:${order.userId}`);
+    if (order.deliveryPartnerId) targets = targets.to(`partner:${order.deliveryPartnerId}`);
+    targets.emit(eventName, payload);
+    if (includeDeliveryStage) {
+      targets.emit("delivery:stage_updated", payload);
+    }
+    emitOrdersUpdated(order.id);
   };
   app.get("/api/auth/me", (req, res) => {
     if (!req.authUser) {
@@ -1327,9 +1379,8 @@ async function startServer() {
       "ORDER_PLACED",
       `Placed ${order.orderNumber} (\u20B9${order.totalAmount} \xB7 ${order.paymentMethod})`
     );
-    store.save();
-    io.emit("order:created", { order });
-    emitOrdersUpdated();
+    store.save({ collections: ORDER_HOT_COLLECTIONS });
+    emitOrderEvent("order:created", order);
     res.status(201).json({ order, user: linkedUser ? sanitizeUser(linkedUser) : void 0 });
   });
   app.post("/api/orders/:id/cancel", requireAuth, (req, res) => {
@@ -1396,9 +1447,8 @@ async function startServer() {
       "ORDER_CANCELLED",
       `Cancelled ${order.orderNumber} (${order.paymentMethod})${penaltyApplied ? ` \xB7 Penalty -${penaltyApplied} Coins` : ""}`
     );
-    store.save();
-    io.emit("order:updated", { order });
-    emitOrdersUpdated();
+    store.save({ collections: ORDER_HOT_COLLECTIONS });
+    emitOrderEvent("order:updated", order, true);
     res.json({ order, penaltyApplied, codBlockedNow, coinsRefunded: refundedOnCancel, user: updatedTargetUser });
   });
   app.post("/api/orders/:id/retry-payment", requireAuth, (req, res) => {
@@ -1457,9 +1507,8 @@ async function startServer() {
         "PAYMENT_SWITCHED_COD",
         `Switched ${order.orderNumber} from rejected UPI to COD`
       );
-      store.save();
-      io.emit("order:updated", { order });
-      emitOrdersUpdated();
+      store.save({ collections: ORDER_HOT_COLLECTIONS });
+      emitOrderEvent("order:updated", order);
       return void res.json({ order, user: targetUser ? sanitizeUser(targetUser) : void 0 });
     }
     const cleanUtr = String(req.body?.utrNumber || "").trim();
@@ -1499,9 +1548,8 @@ async function startServer() {
       "UTR_RESUBMITTED",
       `Resubmitted UTR ${cleanUtr} for ${order.orderNumber}`
     );
-    store.save();
-    io.emit("order:updated", { order });
-    emitOrdersUpdated();
+    store.save({ collections: ORDER_HOT_COLLECTIONS });
+    emitOrderEvent("order:updated", order);
     res.json({ order, user: targetUser ? sanitizeUser(targetUser) : void 0 });
   });
   app.post("/api/stories", requireAuth, (req, res) => {
@@ -1904,10 +1952,9 @@ async function startServer() {
       order.statusHistory.push({ status: `Rider: ${typedStage}`, at: nowIso });
     }
     order.updatedAt = nowIso;
-    store.save();
-    io.emit("delivery:stage_updated", { order });
+    store.save({ collections: ["orders", "deliveryPartners", "notifications", "auditLogs"] });
     io.emit("delivery:partners_updated", { partners: store.db.deliveryPartners });
-    emitOrdersUpdated();
+    emitOrderEvent("order:updated", order, true);
     res.json({ order, partner });
   });
   app.get("/api/admin/overview", requireAuth, requireAdmin, (req, res) => {
@@ -2371,9 +2418,8 @@ async function startServer() {
       note: status === "Rejected" ? "Aapka payment decline ho gaya hai (UTR Rejected)" : `Checked by ${req.authUser.fullName}`
     });
     recordAudit(req.authUser, "UPI_PAYMENT_CHECK", order.orderNumber, `Marked UTR ${order.utrNumber || ""} as ${status}`);
-    store.save();
-    io.emit("order:updated", { order });
-    emitOrdersUpdated();
+    store.save({ collections: ORDER_HOT_COLLECTIONS });
+    emitOrderEvent("order:updated", order);
     res.json({ order, coinsReturned });
   });
   app.post("/api/admin/orders/:id/status", requireAuth, requireAdmin, (req, res) => {
@@ -2468,10 +2514,8 @@ async function startServer() {
     }
     order.updatedAt = nowIso;
     recordAudit(req.authUser, "ORDER_STATUS_CHANGED", order.orderNumber, `Status=${order.status}`);
-    store.save();
-    io.emit("order:updated", { order });
-    io.emit("delivery:stage_updated", { order });
-    emitOrdersUpdated();
+    store.save({ collections: ORDER_HOT_COLLECTIONS });
+    emitOrderEvent("order:updated", order, true);
     res.json({ order });
   });
   app.post("/api/admin/orders/:id/dispatch", requireAuth, requireAdmin, (req, res) => {
@@ -2502,10 +2546,8 @@ async function startServer() {
       note: `Dispatched to ${order.deliveryPartnerName || "rider"} by ${req.authUser.fullName}`
     });
     recordAudit(req.authUser, "ORDER_DISPATCHED", order.orderNumber, "Kitchen dispatched order for rider pickup");
-    store.save();
-    io.emit("order:updated", { order });
-    io.emit("delivery:stage_updated", { order });
-    emitOrdersUpdated();
+    store.save({ collections: ORDER_HOT_COLLECTIONS });
+    emitOrderEvent("order:updated", order, true);
     res.json({ order });
   });
   const handleAssignRider = (req, res) => {
@@ -2533,10 +2575,9 @@ async function startServer() {
     if (!partner.activeOrderIds.includes(order.id)) partner.activeOrderIds.push(order.id);
     order.statusHistory.push({ status: `Assigned to ${partner.name}`, at: order.updatedAt });
     recordAudit(req.authUser, "RIDER_ASSIGNED", order.orderNumber, `Assigned ${partner.name}`);
-    store.save();
+    store.save({ collections: ORDER_HOT_COLLECTIONS });
     io.emit("delivery:partners_updated", { partners: store.db.deliveryPartners });
-    io.emit("order:updated", { order });
-    emitOrdersUpdated();
+    emitOrderEvent("order:updated", order, true);
     res.json({ order });
   };
   app.post("/api/admin/orders/:id/assign", requireAuth, requireAdmin, handleAssignRider);
@@ -3707,6 +3748,11 @@ ${urls.map(
 process.on("unhandledRejection", (reason) => {
   console.error("[UnhandledRejection]", reason instanceof Error ? reason.message : reason);
 });
+for (const sig of ["SIGTERM", "SIGINT"]) {
+  process.on(sig, () => {
+    store.flush().finally(() => process.exit(0));
+  });
+}
 startServer().catch((err) => {
   console.error("Fatal server startup error:", err);
   process.exit(1);
