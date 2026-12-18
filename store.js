@@ -1731,6 +1731,10 @@ function normalizeDatabaseState(parsed) {
     if (typeof o.kitchenDispatched !== "boolean") {
       o.kitchenDispatched = o.status === "Ready" || o.status === "Out for Delivery" || o.status === "Delivered";
     }
+    if (!Array.isArray(o.statusHistory)) o.statusHistory = [];
+    if (!Array.isArray(o.adminMessages)) o.adminMessages = [];
+    if (typeof o.prepExtraMins !== "number") o.prepExtraMins = 0;
+    if (typeof o.etaMins !== "number") o.etaMins = 25;
   }
   if (!parsed.storeSettings.upiVpa) {
     parsed.storeSettings.upiVpa = process.env.ADMIN_UPI_VPA || "indori.teanight@upi";
