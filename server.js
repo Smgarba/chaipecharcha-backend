@@ -423,6 +423,7 @@ async function startServer() {
       service: "chai-pe-charcha-itn-api",
       stack: "MERN",
       mode: BACKEND_ONLY ? "backend-only" : process.env.NODE_ENV || "development",
+      features: ["notifications", "music-library", "chai-club", "stories-v2"],
       dbReady,
       db: getMongoStatus(),
       uptimeSec: Math.round(process.uptime()),
