@@ -678,17 +678,25 @@ async function startServer() {
       broadcastUserStats();
     });
     socket.on("join:user", (payload) => {
-      const user = socketUser || resolveSocketUser(socket, payload?.token);
+      const user = resolveSocketUser(socket, payload?.token) || socketUser;
       if (user) {
+        if (socket.data.userId && socket.data.userId !== user.id) {
+          socket.leave(`user:${socket.data.userId}`);
+        }
         socket.data.userId = user.id;
         socket.data.isAdmin = isAdminRole(user.role);
         socket.join(`user:${user.id}`);
+        if (socket.data.isAdmin) {
+          socket.join("admin");
+        }
       }
     });
     socket.on("join:admin", (payload) => {
-      const user = socket.data.isAdmin ? socketUser : resolveSocketUser(socket, payload?.token);
-      if (socket.data.isAdmin || (user && isAdminRole(user.role))) {
+      const user = resolveSocketUser(socket, payload?.token) || socketUser;
+      if (user && isAdminRole(user.role)) {
         socket.data.isAdmin = true;
+        socket.join("admin");
+      } else if (socket.data.isAdmin) {
         socket.join("admin");
       }
     });
@@ -1829,7 +1837,7 @@ async function startServer() {
             body: `"${story.title}"`,
             category: "stories",
             eventType: "story_mention",
-            route: "/charcha",
+            route: "/community",
             relatedEntityId: story.id,
             idempotencyKey: `story_mention:${story.id}:${targetUser.id}`
           },
@@ -1917,7 +1925,7 @@ async function startServer() {
             body: `"${story.title}"`,
             category: "stories",
             eventType: "story_like",
-            route: "/charcha",
+            route: "/community",
             relatedEntityId: story.id,
             idempotencyKey: `story_like:${story.id}:${me.id}`
           },
@@ -1955,7 +1963,7 @@ async function startServer() {
           body: `"${story.title}"`,
           category: "stories",
           eventType: "story_reaction",
-          route: "/charcha",
+          route: "/community",
           relatedEntityId: story.id
         },
         io
@@ -1990,7 +1998,7 @@ async function startServer() {
           category: "stories",
           eventType: "story_reply",
           priority: "high",
-          route: "/charcha",
+          route: "/community",
           relatedEntityId: story.id
         },
         io
@@ -2022,7 +2030,7 @@ async function startServer() {
           body: `"${story.poll.question}" → ${targetOpt.label}`,
           category: "stories",
           eventType: "story_poll_vote",
-          route: "/charcha",
+          route: "/community",
           relatedEntityId: story.id,
           idempotencyKey: `story_poll:${story.id}:${req.authUser.id}`
         },
@@ -2057,7 +2065,7 @@ async function startServer() {
           body: answerText,
           category: "stories",
           eventType: "story_question_answer",
-          route: "/charcha",
+          route: "/community",
           relatedEntityId: story.id
         },
         io
@@ -2934,12 +2942,20 @@ async function startServer() {
         `Refunded Wallet Coins (UTR Declined on ${order.orderNumber})`,
         io
       );
-      if (order.userId) {
-        createNotification(
-          order.userId,
-          "Payment Declined",
-          `Order ${order.orderNumber}: Aapka payment decline ho gaya hai.${coinsReturned > 0 ? ` ${coinsReturned} Wallet Coins aapke account me return kar diye gaye hain.` : ""}`,
-          "/orders"
+      const declinedUser = resolveUserByOrder(order);
+      if (declinedUser) {
+        notifyUser(
+          {
+            userId: declinedUser.id,
+            title: "Payment Declined",
+            body: `Order ${order.orderNumber}: Aapka payment decline ho gaya hai.${coinsReturned > 0 ? ` ${coinsReturned} Wallet Coins aapke account me return kar diye gaye hain.` : ""}`,
+            category: "payments",
+            eventType: "payment_declined",
+            priority: "high",
+            route: "/orders",
+            relatedEntityId: order.id
+          },
+          io
         );
       }
     } else {
@@ -3028,24 +3044,40 @@ async function startServer() {
         order.kitchenDispatched = true;
         if (!order.kitchenDispatchedAt) order.kitchenDispatchedAt = nowIso;
       }
-      if (order.userId) {
-        createNotification(
-          order.userId,
-          `Order ${order.orderNumber}: ${nextStatus}`,
-          adminNote || `Your order is now ${nextStatus}.`,
-          "/orders"
+      const statusUser = resolveUserByOrder(order);
+      if (statusUser) {
+        notifyUser(
+          {
+            userId: statusUser.id,
+            title: `Order ${order.orderNumber}: ${nextStatus}`,
+            body: adminNote || `Your order is now ${nextStatus}.`,
+            category: nextStatus === "Out for Delivery" || nextStatus === "Delivered" ? "delivery" : "orders",
+            eventType: `order_status_${String(nextStatus).toLowerCase().replace(/\s+/g, "_")}`,
+            priority: "high",
+            route: "/orders",
+            relatedEntityId: order.id
+          },
+          io
         );
       }
     } else if (adminNote) {
       appendAdminMessage(adminNote);
       if (!Array.isArray(order.statusHistory)) order.statusHistory = [];
       order.statusHistory.push({ status: order.status, at: nowIso, note: adminNote });
-      if (order.userId) {
-        createNotification(
-          order.userId,
-          `Message on Order ${order.orderNumber}`,
-          adminNote,
-          "/orders"
+      const msgUser = resolveUserByOrder(order);
+      if (msgUser) {
+        notifyUser(
+          {
+            userId: msgUser.id,
+            title: `Message on Order ${order.orderNumber}`,
+            body: adminNote,
+            category: "orders",
+            eventType: "order_admin_message",
+            priority: "normal",
+            route: "/orders",
+            relatedEntityId: order.id
+          },
+          io
         );
       }
     }
@@ -3136,7 +3168,7 @@ async function startServer() {
           category: "delivery",
           eventType: "rider_pickup_ready",
           priority: "urgent",
-          route: "/delivery",
+          route: "/delivery-partner",
           relatedEntityId: order.id
         },
         io
@@ -3203,7 +3235,7 @@ async function startServer() {
           category: "delivery",
           eventType: "rider_order_assigned",
           priority: "urgent",
-          route: "/delivery",
+          route: "/delivery-partner",
           relatedEntityId: order.id
         },
         io
