@@ -45,10 +45,19 @@ const ActivityLogModel = buildEntityModel("ActivityLog", "activitylogs", "id", [
 const HeroSlideModel = buildEntityModel("HeroSlide", "heroslides", "id");
 const MusicTrackModel = buildEntityModel("MusicTrack", "musictracks", "id");
 const SessionModel = buildEntityModel("AuthSession", "authsessions", "id", ["tokenHash", "userId", "expiresAt"]);
+const CampaignMemberModel = buildEntityModel("CampaignMember", "campaignmembers", "id", ["userId", "campaignId", "joinedAt"]);
+const CampaignRewardModel = buildEntityModel("CampaignReward", "campaignrewards", "id", ["userId", "campaignId", "tier", "status"]);
+const RewardPayoutModel = buildEntityModel("RewardPayout", "rewardpayouts", "id", ["userId", "rewardId", "status"]);
+const CampaignAuditLogModel = buildEntityModel("CampaignAuditLog", "campaignauditlogs", "id", ["userId", "action"]);
+const NotificationPreferenceModel = buildEntityModel("NotificationPreference", "notificationpreferences", "id", ["userId"]);
+const NotificationSubscriptionModel = buildEntityModel("NotificationSubscription", "notificationsubscriptions", "id", ["userId", "status"]);
 export {
   ActivityLogModel,
   AgreementModel,
   AuditLogModel,
+  CampaignAuditLogModel,
+  CampaignMemberModel,
+  CampaignRewardModel,
   ChallengeModel,
   CommunityPostModel,
   CouponModel,
@@ -61,11 +70,14 @@ export {
   IngredientModel,
   MenuItemModel,
   MusicTrackModel,
+  NotificationPreferenceModel,
+  NotificationSubscriptionModel,
   OrderModel,
   ProjectModel,
   PromoBannerModel,
   RecipeMappingModel,
   ReferralRecordModel,
+  RewardPayoutModel,
   SessionModel,
   SupplierModel,
   SupportTicketModel,
