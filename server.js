@@ -4,6 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import express from "express";
+import sharp from "sharp";
 import { Server as SocketIOServer } from "socket.io";
 import { getMongoStatus } from "./config/db.js";
 import {
@@ -18,6 +19,20 @@ import {
   store,
   verifyPassword
 } from "./store.js";
+import {
+  adjustOrderOnReversal,
+  registerChaiClubRoutes,
+  syncOrderToChaiClub
+} from "./chaiClub.js";
+import {
+  notifyAdmins,
+  notifyUser,
+  notifyUsersByRole,
+  registerNotificationRoutes,
+  resolveUserByOrder,
+  resolveUserByPartner
+} from "./notificationService.js";
+let activeSocketIo = null;
 const BACKEND_ONLY = Boolean(
   process.argv.includes("--backend-only") ||
   process.env.BACKEND_ONLY === "true" ||
@@ -190,17 +205,17 @@ function recordAudit(actor, action, target, details) {
     store.db.auditLogs = store.db.auditLogs.slice(0, 250);
   }
 }
-function createNotification(userId, title, body, route) {
-  if (!Array.isArray(store.db.notifications)) store.db.notifications = [];
-  store.db.notifications.unshift({
-    id: `not_${crypto.randomUUID().slice(0, 8)}`,
-    userId,
-    title,
-    body,
-    route,
-    read: false,
-    createdAt: (/* @__PURE__ */ new Date()).toISOString()
-  });
+function createNotification(userId, title, body, route, opts = {}) {
+  return notifyUser(
+    {
+      userId,
+      title,
+      body,
+      route: route || "/",
+      ...opts
+    },
+    activeSocketIo
+  );
 }
 function recordActivity(io, actor, area, action, summary) {
   const entry = {
@@ -429,24 +444,31 @@ async function startServer() {
   };
   const isDataUri = (val) => typeof val === "string" && val.startsWith("data:");
   const isSelfMediaUrl = (val) => typeof val === "string" && /\/api\/media\/(slide|menu|music|story)\//.test(val);
+  const mediaVersionTag = (val) => {
+    if (!val || typeof val !== "string") return "";
+    return crypto.createHash("sha1").update(val.slice(0, 256)).update(String(val.length)).digest("hex").slice(0, 10);
+  };
   const toClientSlide = (slide, baseUrl) => {
     if (!slide) return slide;
     if (isDataUri(slide.imageUrl)) {
-      return { ...slide, imageUrl: `${baseUrl}/api/media/slide/${encodeURIComponent(slide.id)}` };
+      const v = mediaVersionTag(slide.imageUrl);
+      return { ...slide, imageUrl: `${baseUrl}/api/media/slide/${encodeURIComponent(slide.id)}?v=${v}` };
     }
     return slide;
   };
   const toClientMenuItem = (item, baseUrl) => {
     if (!item) return item;
     if (isDataUri(item.imageUrl)) {
-      return { ...item, imageUrl: `${baseUrl}/api/media/menu/${encodeURIComponent(item.id)}` };
+      const v = mediaVersionTag(item.imageUrl);
+      return { ...item, imageUrl: `${baseUrl}/api/media/menu/${encodeURIComponent(item.id)}?v=${v}` };
     }
     return item;
   };
   const toClientTrack = (track, baseUrl) => {
     if (!track) return track;
     if (isDataUri(track.audioDataUrl)) {
-      return { ...track, audioDataUrl: `${baseUrl}/api/media/music/${encodeURIComponent(track.id)}` };
+      const v = mediaVersionTag(track.audioDataUrl);
+      return { ...track, audioDataUrl: `${baseUrl}/api/media/music/${encodeURIComponent(track.id)}?v=${v}` };
     }
     return track;
   };
@@ -454,15 +476,27 @@ async function startServer() {
     if (!story) return story;
     let out = story;
     if (isDataUri(story.imageUrl)) {
-      out = { ...out, imageUrl: `${baseUrl}/api/media/story/${encodeURIComponent(story.id)}` };
+      const v = mediaVersionTag(story.imageUrl);
+      out = { ...out, imageUrl: `${baseUrl}/api/media/story/${encodeURIComponent(story.id)}?v=${v}` };
     }
     if (isDataUri(story.audioDataUrl)) {
-      out = { ...out, audioDataUrl: `${baseUrl}/api/media/story/${encodeURIComponent(story.id)}/audio` };
+      const v = mediaVersionTag(story.audioDataUrl);
+      out = { ...out, audioDataUrl: `${baseUrl}/api/media/story/${encodeURIComponent(story.id)}/audio?v=${v}` };
     }
     return out;
   };
+  const optimizedMediaCache = new Map();
+  const MAX_OPTIMIZED_CACHE_ENTRIES = 120;
+  const setOptimizedCache = (key, entry) => {
+    if (optimizedMediaCache.has(key)) optimizedMediaCache.delete(key);
+    optimizedMediaCache.set(key, entry);
+    if (optimizedMediaCache.size > MAX_OPTIMIZED_CACHE_ENTRIES) {
+      const oldestKey = optimizedMediaCache.keys().next().value;
+      if (oldestKey) optimizedMediaCache.delete(oldestKey);
+    }
+  };
   const ALLOWED_SERVE_MEDIA_MIME = /^(image\/(png|jpeg|jpg|webp|gif|avif)|audio\/[a-z0-9.+-]+|video\/[a-z0-9.+-]+)$/i;
-  const sendStoredMedia = (req, res, rawUrl, allowRange = false) => {
+  const sendStoredMedia = async (req, res, rawUrl, allowRange = false, defaultMaxWidth = 0) => {
     if (!rawUrl || typeof rawUrl !== "string") {
       res.status(404).json({ error: "Media not found." });
       return;
@@ -489,48 +523,90 @@ async function startServer() {
       res.status(415).json({ error: "Unsupported media MIME type." });
       return;
     }
-    const buf = Buffer.from(match[2], "base64");
-    res.setHeader("Content-Type", mimeType === "image/jpg" ? "image/jpeg" : mimeType);
-    res.setHeader("Cache-Control", "public, max-age=86400");
+    const isImage = mimeType.startsWith("image/") && mimeType !== "image/gif";
+    const reqWidth = Number.parseInt(String(req.query.w || ""), 10);
+    const targetWidth = isImage
+      ? (Number.isFinite(reqWidth) && reqWidth >= 64 && reqWidth <= 1920 ? reqWidth : defaultMaxWidth)
+      : 0;
+    const reqQuality = Number.parseInt(String(req.query.q || ""), 10);
+    const targetQuality = Number.isFinite(reqQuality) && reqQuality >= 40 && reqQuality <= 95 ? reqQuality : 78;
+    const ver = mediaVersionTag(rawUrl);
+    const cacheKey = `${ver}|${targetWidth}|${targetQuality}|${isImage ? "webp" : "raw"}`;
+    const hasVersionParam = typeof req.query.v === "string" && req.query.v.length > 0;
+    const cacheControl = hasVersionParam
+      ? "public, max-age=31536000, immutable"
+      : "public, max-age=2592000, stale-while-revalidate=86400";
+    const etag = `"${crypto.createHash("sha1").update(cacheKey).digest("hex").slice(0, 16)}"`;
+    res.setHeader("Cache-Control", cacheControl);
+    res.setHeader("ETag", etag);
     res.setHeader("X-Content-Type-Options", "nosniff");
+    if (!allowRange && req.headers["if-none-match"] === etag) {
+      res.status(304).end();
+      return;
+    }
+    let outBuf = null;
+    let outMime = mimeType === "image/jpg" ? "image/jpeg" : mimeType;
+    if (isImage && !allowRange && optimizedMediaCache.has(cacheKey)) {
+      const cached = optimizedMediaCache.get(cacheKey);
+      outBuf = cached.buf;
+      outMime = cached.mime;
+    } else {
+      const rawBuf = Buffer.from(match[2], "base64");
+      if (isImage && !allowRange && (targetWidth > 0 || rawBuf.length > 40_000)) {
+        try {
+          let pipeline = sharp(rawBuf, { failOn: "none" }).rotate();
+          if (targetWidth > 0) {
+            pipeline = pipeline.resize({ width: targetWidth, withoutEnlargement: true });
+          }
+          outBuf = await pipeline.webp({ quality: targetQuality, effort: 4 }).toBuffer();
+          outMime = "image/webp";
+          setOptimizedCache(cacheKey, { buf: outBuf, mime: outMime });
+        } catch {
+          outBuf = rawBuf;
+        }
+      } else {
+        outBuf = rawBuf;
+      }
+    }
+    res.setHeader("Content-Type", outMime);
     if (allowRange) {
       res.setHeader("Accept-Ranges", "bytes");
       const range = req.headers.range;
       if (range && /^bytes=\d*-\d*$/.test(range)) {
         const [startStr, endStr] = range.replace("bytes=", "").split("-");
         const start = startStr ? Number.parseInt(startStr, 10) : 0;
-        const end = endStr ? Number.parseInt(endStr, 10) : buf.length - 1;
-        if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end >= start && end < buf.length) {
+        const end = endStr ? Number.parseInt(endStr, 10) : outBuf.length - 1;
+        if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end >= start && end < outBuf.length) {
           res.status(206);
-          res.setHeader("Content-Range", `bytes ${start}-${end}/${buf.length}`);
+          res.setHeader("Content-Range", `bytes ${start}-${end}/${outBuf.length}`);
           res.setHeader("Content-Length", String(end - start + 1));
-          res.end(buf.subarray(start, end + 1));
+          res.end(outBuf.subarray(start, end + 1));
           return;
         }
       }
     }
-    res.setHeader("Content-Length", String(buf.length));
-    res.end(buf);
+    res.setHeader("Content-Length", String(outBuf.length));
+    res.end(outBuf);
   };
   app.get("/api/media/slide/:id", (req, res) => {
     const slide = store.db.heroSlides.find((s) => s.id === req.params.id);
-    sendStoredMedia(req, res, slide?.imageUrl, false);
+    void sendStoredMedia(req, res, slide?.imageUrl, false, 960);
   });
   app.get("/api/media/menu/:id", (req, res) => {
     const item = store.db.menuItems.find((m) => m.id === req.params.id);
-    sendStoredMedia(req, res, item?.imageUrl, false);
+    void sendStoredMedia(req, res, item?.imageUrl, false, 680);
   });
   app.get("/api/media/music/:id", (req, res) => {
     const track = store.db.musicLibrary.find((t) => t.id === req.params.id);
-    sendStoredMedia(req, res, track?.audioDataUrl, true);
+    void sendStoredMedia(req, res, track?.audioDataUrl, true, 0);
   });
   app.get("/api/media/story/:id", (req, res) => {
     const story = store.db.stories.find((s) => s.id === req.params.id);
-    sendStoredMedia(req, res, story?.imageUrl, false);
+    void sendStoredMedia(req, res, story?.imageUrl, false, 720);
   });
   app.get("/api/media/story/:id/audio", (req, res) => {
     const story = store.db.stories.find((s) => s.id === req.params.id);
-    sendStoredMedia(req, res, story?.audioDataUrl, true);
+    void sendStoredMedia(req, res, story?.audioDataUrl, true, 0);
   });
   app.use((req, _res, next) => {
     getMediaBaseUrl(req);
@@ -624,16 +700,33 @@ async function startServer() {
     });
   });
   const ORDER_HOT_COLLECTIONS = ["orders", "auditLogs", "notifications", "activities", "users", "deliveryPartners"];
+  const chaiClubHelpers = {
+    requireAuth,
+    requireAdmin,
+    createNotification,
+    recordAudit,
+    creditWallet
+  };
+  activeSocketIo = io;
+  registerChaiClubRoutes(app, io, chaiClubHelpers);
+  registerNotificationRoutes(app, io, { requireAuth, requireAdmin, recordAudit });
   const emitOrdersUpdated = (orderId) => {
     io.emit("orders:updated", { at: Date.now(), ...(orderId ? { orderId } : {}) });
   };
   const enrichOrderWithPartner = (order) => {
     if (!order) return order;
-    if (!order.deliveryPartnerId) return order;
-    const partner = store.db.deliveryPartners.find((p) => p.id === order.deliveryPartnerId);
+    let partner = null;
+    if (order.deliveryPartnerId) {
+      partner = store.db.deliveryPartners.find((p) => p.id === order.deliveryPartnerId);
+    }
+    if (!partner && order.deliveryPartnerName) {
+      const targetName = String(order.deliveryPartnerName).trim().toLowerCase();
+      partner = store.db.deliveryPartners.find((p) => String(p.name || "").trim().toLowerCase() === targetName);
+    }
     if (!partner) return order;
     return {
       ...order,
+      deliveryPartnerId: order.deliveryPartnerId || partner.id,
       deliveryPartnerName: order.deliveryPartnerName || partner.name,
       deliveryPartnerPhone: partner.phone || order.deliveryPartnerPhone,
       deliveryPartnerVehicleNumber: partner.vehicleNumber || order.deliveryPartnerVehicleNumber
@@ -1386,6 +1479,35 @@ async function startServer() {
       io.emit("user:updated", { user: sanitizeUser(linkedUser) });
     }
     store.db.orders.unshift(order);
+    if (linkedUser) {
+      notifyUser(
+        {
+          userId: linkedUser.id,
+          title: `Order Placed: ${order.orderNumber}`,
+          body: `Aapka order ₹${order.totalAmount} (${order.paymentMethod}) receive ho gaya hai. Kitchen jald hi accept karega!`,
+          category: "orders",
+          eventType: "order_placed",
+          priority: "high",
+          route: "/orders",
+          relatedEntityId: order.id,
+          idempotencyKey: `order_placed:${order.id}`
+        },
+        io
+      );
+    }
+    notifyAdmins(
+      {
+        title: `New Order: ${order.orderNumber} (₹${order.totalAmount})`,
+        body: `${order.customerName} · ${order.area} · ${order.paymentMethod}`,
+        category: "orders",
+        eventType: "admin_new_order",
+        priority: "urgent",
+        route: "/admin",
+        relatedEntityId: order.id,
+        idempotencyKey: `admin_new_order:${order.id}`
+      },
+      io
+    );
     recordActivity(
       io,
       linkedUser || { fullName: order.customerName, email: order.customerEmail },
@@ -1461,6 +1583,7 @@ async function startServer() {
       "ORDER_CANCELLED",
       `Cancelled ${order.orderNumber} (${order.paymentMethod})${penaltyApplied ? ` \xB7 Penalty -${penaltyApplied} Coins` : ""}`
     );
+    adjustOrderOnReversal(order, `Cancelled: ${reason}`, io);
     store.save({ collections: ORDER_HOT_COLLECTIONS });
     emitOrderEvent("order:updated", order, true);
     res.json({ order, penaltyApplied, codBlockedNow, coinsRefunded: refundedOnCancel, user: updatedTargetUser });
@@ -1523,7 +1646,7 @@ async function startServer() {
       );
       store.save({ collections: ORDER_HOT_COLLECTIONS });
       emitOrderEvent("order:updated", order);
-      return void res.json({ order, user: targetUser ? sanitizeUser(targetUser) : void 0 });
+      return void res.json({ order: enrichOrderWithPartner(order), user: targetUser ? sanitizeUser(targetUser) : void 0 });
     }
     const cleanUtr = String(req.body?.utrNumber || "").trim();
     if (!/^[A-Za-z0-9\-]{6,40}$/.test(cleanUtr)) {
@@ -1564,7 +1687,7 @@ async function startServer() {
     );
     store.save({ collections: ORDER_HOT_COLLECTIONS });
     emitOrderEvent("order:updated", order);
-    res.json({ order, user: targetUser ? sanitizeUser(targetUser) : void 0 });
+    res.json({ order: enrichOrderWithPartner(order), user: targetUser ? sanitizeUser(targetUser) : void 0 });
   });
   app.post("/api/stories", requireAuth, (req, res) => {
     const {
@@ -1572,35 +1695,105 @@ async function startServer() {
       caption = "",
       overlayText = "",
       imageUrl,
+      videoUrl,
+      mediaType,
       visualTheme = "kulhad",
       musicTrackId,
-      musicTitle = "Tapri Night Lo-Fi",
-      musicArtist = "ITN Sessions",
+      musicTitle = "",
+      musicArtist = "",
       audioDataUrl,
       audioClipStartSec = 0,
       audioClipEndSec = 30,
       zoomLevel = 1,
       panX = 0,
-      panY = 0
+      panY = 0,
+      textStyle = null,
+      stickers = [],
+      poll = null,
+      questionBox = null,
+      location = "",
+      mentions = [],
+      hashtag = "",
+      linkUrl = "",
+      countdown = null,
+      audienceType = "public",
+      drawingDataUrl = "",
+      textPosition = null,
+      elementPositions = null,
+      hiddenElements = [],
+      bgGradient = ""
     } = req.body || {};
-    if (!title && !imageUrl && !overlayText) {
-      res.status(400).json({ error: "Provide a photo, text overlay, or story title." });
+    if (!title && !imageUrl && !videoUrl && !overlayText && !poll && !questionBox) {
+      res.status(400).json({ error: "Provide a photo, video, text overlay, poll, or story title." });
       return;
     }
     const track = musicTrackId ? store.db.musicLibrary.find((t) => t.id === musicTrackId) : void 0;
-    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const nowIso = new Date().toISOString();
+    const safeLink =
+      linkUrl && /^https?:\/\//i.test(String(linkUrl).trim()) ? String(linkUrl).trim().slice(0, 300) : "";
+    const cleanMentions = Array.isArray(mentions)
+      ? [...new Set(mentions.map((m) => String(m || "").trim()).filter(Boolean))].slice(0, 10)
+      : [];
+    const cleanPoll =
+      poll && typeof poll === "object" && String(poll.question || "").trim()
+        ? {
+            question: String(poll.question).trim().slice(0, 140),
+            options: (Array.isArray(poll.options) ? poll.options : [])
+              .map((opt, idx) => ({
+                id: `opt_${idx + 1}`,
+                label: String(typeof opt === "string" ? opt : opt?.label || "").trim().slice(0, 60),
+                votes: []
+              }))
+              .filter((o) => o.label)
+              .slice(0, 4)
+          }
+        : null;
+    const cleanQuestionBox =
+      questionBox && typeof questionBox === "object" && String(questionBox.prompt || "").trim()
+        ? {
+            prompt: String(questionBox.prompt).trim().slice(0, 140),
+            answers: []
+          }
+        : null;
+    const cleanCountdown =
+      countdown && typeof countdown === "object" && countdown.targetIso
+        ? {
+            title: String(countdown.title || "Special Event").trim().slice(0, 80),
+            targetIso: String(countdown.targetIso)
+          }
+        : null;
+    const resolvedMediaType = mediaType || (videoUrl ? "video" : imageUrl ? "photo" : "illustration");
     const story = {
       id: `st_${crypto.randomUUID().slice(0, 8)}`,
-      title: String(title || overlayText || "Tapri Moment").trim(),
-      caption: String(caption).trim(),
-      overlayText: overlayText ? String(overlayText).trim() : void 0,
-      mediaType: imageUrl ? "photo" : "illustration",
+      title: String(title || overlayText || cleanPoll?.question || "Tapri Moment").trim().slice(0, 120),
+      caption: String(caption).trim().slice(0, 400),
+      overlayText: overlayText ? String(overlayText).trim().slice(0, 260) : void 0,
+      mediaType: resolvedMediaType,
       imageUrl: imageUrl ? String(imageUrl) : void 0,
+      videoUrl: videoUrl ? String(videoUrl) : void 0,
       visualTheme,
-      musicTrackId: track?.id || musicTrackId,
-      musicTitle: track?.title || String(musicTitle),
-      musicArtist: track?.artist || String(musicArtist),
-      audioDataUrl: track?.audioDataUrl || audioDataUrl,
+      bgGradient: bgGradient ? String(bgGradient).slice(0, 160) : void 0,
+      textStyle: textStyle && typeof textStyle === "object" ? textStyle : null,
+      textPosition: textPosition && typeof textPosition === "object" ? textPosition : null,
+      elementPositions: elementPositions && typeof elementPositions === "object" ? elementPositions : {},
+      hiddenElements: Array.isArray(hiddenElements) ? hiddenElements.map(String).slice(0, 30) : [],
+      drawingDataUrl:
+        typeof drawingDataUrl === "string" && drawingDataUrl.startsWith("data:image/png;base64,") && drawingDataUrl.length <= 2_000_000
+          ? drawingDataUrl
+          : void 0,
+      stickers: Array.isArray(stickers) ? stickers.slice(0, 20) : [],
+      poll: cleanPoll && cleanPoll.options.length >= 2 ? cleanPoll : null,
+      questionBox: cleanQuestionBox,
+      location: String(location || "").trim().slice(0, 80) || void 0,
+      mentions: cleanMentions,
+      hashtag: String(hashtag || "").replace(/^#/, "").trim().slice(0, 40) || void 0,
+      linkUrl: safeLink || void 0,
+      countdown: cleanCountdown,
+      audienceType: ["public", "followers", "close_friends"].includes(audienceType) ? audienceType : "public",
+      musicTrackId: track?.id || musicTrackId || void 0,
+      musicTitle: track?.title || String(musicTitle || "").trim(),
+      musicArtist: track?.artist || String(musicArtist || "").trim(),
+      audioDataUrl: track?.audioDataUrl || audioDataUrl || void 0,
       audioClipStartSec: Number(audioClipStartSec) || 0,
       audioClipEndSec: Number(audioClipEndSec) || 30,
       zoomLevel: Number(zoomLevel) || 1,
@@ -1610,21 +1803,93 @@ async function startServer() {
       authorName: req.authUser.fullName,
       authorHandle: req.authUser.email,
       likes: [],
+      views: [],
+      reactions: [],
+      replies: [],
+      isArchived: false,
       deletedFromFeed: false,
       expiresAt: new Date(Date.now() + STORY_TTL_MS).toISOString(),
       createdAt: nowIso
     };
     store.db.stories.unshift(story);
+    for (const mention of cleanMentions) {
+      const cleanM = mention.replace(/^@/, "").toLowerCase();
+      const targetUser = store.db.users.find(
+        (u) =>
+          u.id !== req.authUser.id &&
+          (String(u.username || "").toLowerCase() === cleanM ||
+            String(u.email || "").toLowerCase().startsWith(`${cleanM}@`) ||
+            String(u.fullName || "").toLowerCase() === cleanM)
+      );
+      if (targetUser) {
+        notifyUser(
+          {
+            userId: targetUser.id,
+            title: `${req.authUser.fullName} mentioned you in a Story`,
+            body: `"${story.title}"`,
+            category: "stories",
+            eventType: "story_mention",
+            route: "/charcha",
+            relatedEntityId: story.id,
+            idempotencyKey: `story_mention:${story.id}:${targetUser.id}`
+          },
+          io
+        );
+      }
+    }
     recordActivity(io, req.authUser, "charcha", "STORY_PUBLISHED", `Published story "${story.title}"`);
     store.save();
     const baseUrl = getMediaBaseUrl(req);
     io.emit("stories:updated", { stories: store.db.stories.filter(isStoryVisibleOnFeed).map((st) => toClientStory(st, baseUrl)) });
     res.status(201).json({ story: toClientStory(story, baseUrl) });
   });
+  app.get("/api/stories/archive", requireAuth, (req, res) => {
+    const baseUrl = getMediaBaseUrl(req);
+    const archived = store.db.stories.filter(
+      (s) =>
+        (s.authorId === req.authUser.id || s.authorHandle === req.authUser.email) &&
+        !s.deletedFromFeed &&
+        (s.isArchived || (s.expiresAt && new Date(s.expiresAt).getTime() <= Date.now()))
+    );
+    res.json({ stories: archived.map((st) => toClientStory(st, baseUrl)) });
+  });
+  app.post("/api/stories/:id/view", (req, res) => {
+    const story = store.db.stories.find((s) => s.id === req.params.id);
+    if (!story) return void res.status(404).json({ error: "Story not found." });
+    if (!Array.isArray(story.views)) story.views = [];
+    if (req.authUser) {
+      if (!story.views.some((v) => v.userId === req.authUser.id)) {
+        story.views.push({
+          userId: req.authUser.id,
+          userName: req.authUser.fullName,
+          userHandle: req.authUser.email,
+          at: new Date().toISOString()
+        });
+      }
+      if (!Array.isArray(req.authUser.seenStoryIds)) req.authUser.seenStoryIds = [];
+      if (!req.authUser.seenStoryIds.includes(story.id)) {
+        req.authUser.seenStoryIds.push(story.id);
+      }
+      store.save();
+      io.emit("user:updated", { user: sanitizeUser(req.authUser) });
+      res.json({ ok: true, viewsCount: story.views.length, user: sanitizeUser(req.authUser) });
+      return;
+    }
+    res.json({ ok: true, viewsCount: story.views.length });
+  });
   app.post("/api/stories/:id/seen", (req, res) => {
     const story = store.db.stories.find((s) => s.id === req.params.id);
     if (!story) return void res.status(404).json({ error: "Story not found." });
+    if (!Array.isArray(story.views)) story.views = [];
     if (req.authUser) {
+      if (!story.views.some((v) => v.userId === req.authUser.id)) {
+        story.views.push({
+          userId: req.authUser.id,
+          userName: req.authUser.fullName,
+          userHandle: req.authUser.email,
+          at: new Date().toISOString()
+        });
+      }
       if (!Array.isArray(req.authUser.seenStoryIds)) req.authUser.seenStoryIds = [];
       if (!req.authUser.seenStoryIds.includes(story.id)) {
         req.authUser.seenStoryIds.push(story.id);
@@ -1640,12 +1905,178 @@ async function startServer() {
     const story = store.db.stories.find((s) => s.id === req.params.id);
     if (!story) return void res.status(404).json({ error: "Story not found." });
     const me = req.authUser;
+    if (!Array.isArray(story.likes)) story.likes = [];
     const idx = story.likes.findIndex((l) => l.userId === me.id);
     if (idx === -1) {
-      story.likes.push({ userId: me.id, userName: me.fullName, userEmail: me.email, at: (/* @__PURE__ */ new Date()).toISOString() });
+      story.likes.push({ userId: me.id, userName: me.fullName, userEmail: me.email, at: new Date().toISOString() });
+      if (story.authorId && story.authorId !== me.id) {
+        notifyUser(
+          {
+            userId: story.authorId,
+            title: `${me.fullName} liked your Story`,
+            body: `"${story.title}"`,
+            category: "stories",
+            eventType: "story_like",
+            route: "/charcha",
+            relatedEntityId: story.id,
+            idempotencyKey: `story_like:${story.id}:${me.id}`
+          },
+          io
+        );
+      }
     } else {
       story.likes.splice(idx, 1);
     }
+    store.save();
+    const baseUrl = getMediaBaseUrl(req);
+    io.emit("stories:updated", { stories: store.db.stories.filter(isStoryVisibleOnFeed).map((st) => toClientStory(st, baseUrl)) });
+    res.json({ story: toClientStory(story, baseUrl) });
+  });
+  app.post("/api/stories/:id/reaction", requireAuth, (req, res) => {
+    const story = store.db.stories.find((s) => s.id === req.params.id);
+    if (!story) return void res.status(404).json({ error: "Story not found." });
+    const allowed = new Set(["❤️", "😂", "😮", "😢", "🔥", "👏", "😍"]);
+    const emoji = String(req.body?.emoji || "❤️").trim();
+    if (!allowed.has(emoji)) return void res.status(400).json({ error: "Unsupported reaction emoji." });
+    if (!Array.isArray(story.reactions)) story.reactions = [];
+    story.reactions.unshift({
+      id: `sr_${crypto.randomUUID().slice(0, 8)}`,
+      userId: req.authUser.id,
+      userName: req.authUser.fullName,
+      emoji,
+      at: new Date().toISOString()
+    });
+    if (story.reactions.length > 200) story.reactions = story.reactions.slice(0, 200);
+    if (story.authorId && story.authorId !== req.authUser.id) {
+      notifyUser(
+        {
+          userId: story.authorId,
+          title: `${req.authUser.fullName} reacted ${emoji} to your Story`,
+          body: `"${story.title}"`,
+          category: "stories",
+          eventType: "story_reaction",
+          route: "/charcha",
+          relatedEntityId: story.id
+        },
+        io
+      );
+    }
+    store.save();
+    const baseUrl = getMediaBaseUrl(req);
+    io.emit("stories:updated", { stories: store.db.stories.filter(isStoryVisibleOnFeed).map((st) => toClientStory(st, baseUrl)) });
+    res.json({ story: toClientStory(story, baseUrl) });
+  });
+  app.post("/api/stories/:id/reply", requireAuth, (req, res) => {
+    const story = store.db.stories.find((s) => s.id === req.params.id);
+    if (!story) return void res.status(404).json({ error: "Story not found." });
+    const text = String(req.body?.text || "").trim().slice(0, 300);
+    if (!text) return void res.status(400).json({ error: "Reply text cannot be empty." });
+    if (!Array.isArray(story.replies)) story.replies = [];
+    const reply = {
+      id: `srep_${crypto.randomUUID().slice(0, 8)}`,
+      userId: req.authUser.id,
+      userName: req.authUser.fullName,
+      userHandle: req.authUser.email,
+      text,
+      at: new Date().toISOString()
+    };
+    story.replies.push(reply);
+    if (story.authorId && story.authorId !== req.authUser.id) {
+      notifyUser(
+        {
+          userId: story.authorId,
+          title: `${req.authUser.fullName} replied to your Story`,
+          body: text,
+          category: "stories",
+          eventType: "story_reply",
+          priority: "high",
+          route: "/charcha",
+          relatedEntityId: story.id
+        },
+        io
+      );
+    }
+    store.save();
+    const baseUrl = getMediaBaseUrl(req);
+    io.emit("stories:updated", { stories: store.db.stories.filter(isStoryVisibleOnFeed).map((st) => toClientStory(st, baseUrl)) });
+    res.status(201).json({ reply, story: toClientStory(story, baseUrl) });
+  });
+  app.post("/api/stories/:id/poll/vote", requireAuth, (req, res) => {
+    const story = store.db.stories.find((s) => s.id === req.params.id);
+    if (!story || !story.poll || !Array.isArray(story.poll.options)) {
+      return void res.status(404).json({ error: "Story poll not found." });
+    }
+    const optionId = String(req.body?.optionId || "");
+    const targetOpt = story.poll.options.find((o) => o.id === optionId);
+    if (!targetOpt) return void res.status(400).json({ error: "Invalid poll option." });
+    for (const opt of story.poll.options) {
+      if (!Array.isArray(opt.votes)) opt.votes = [];
+      opt.votes = opt.votes.filter((uid) => uid !== req.authUser.id);
+    }
+    targetOpt.votes.push(req.authUser.id);
+    if (story.authorId && story.authorId !== req.authUser.id) {
+      notifyUser(
+        {
+          userId: story.authorId,
+          title: `${req.authUser.fullName} voted in your Story Poll`,
+          body: `"${story.poll.question}" → ${targetOpt.label}`,
+          category: "stories",
+          eventType: "story_poll_vote",
+          route: "/charcha",
+          relatedEntityId: story.id,
+          idempotencyKey: `story_poll:${story.id}:${req.authUser.id}`
+        },
+        io
+      );
+    }
+    store.save();
+    const baseUrl = getMediaBaseUrl(req);
+    io.emit("stories:updated", { stories: store.db.stories.filter(isStoryVisibleOnFeed).map((st) => toClientStory(st, baseUrl)) });
+    res.json({ story: toClientStory(story, baseUrl) });
+  });
+  app.post("/api/stories/:id/question/answer", requireAuth, (req, res) => {
+    const story = store.db.stories.find((s) => s.id === req.params.id);
+    if (!story || !story.questionBox) {
+      return void res.status(404).json({ error: "Story question box not found." });
+    }
+    const answerText = String(req.body?.answer || "").trim().slice(0, 240);
+    if (!answerText) return void res.status(400).json({ error: "Answer cannot be empty." });
+    if (!Array.isArray(story.questionBox.answers)) story.questionBox.answers = [];
+    story.questionBox.answers.unshift({
+      id: `sqa_${crypto.randomUUID().slice(0, 8)}`,
+      userId: req.authUser.id,
+      userName: req.authUser.fullName,
+      answer: answerText,
+      at: new Date().toISOString()
+    });
+    if (story.authorId && story.authorId !== req.authUser.id) {
+      notifyUser(
+        {
+          userId: story.authorId,
+          title: `${req.authUser.fullName} answered your Story Question`,
+          body: answerText,
+          category: "stories",
+          eventType: "story_question_answer",
+          route: "/charcha",
+          relatedEntityId: story.id
+        },
+        io
+      );
+    }
+    store.save();
+    const baseUrl = getMediaBaseUrl(req);
+    io.emit("stories:updated", { stories: store.db.stories.filter(isStoryVisibleOnFeed).map((st) => toClientStory(st, baseUrl)) });
+    res.json({ story: toClientStory(story, baseUrl) });
+  });
+  app.post("/api/stories/:id/archive", requireAuth, (req, res) => {
+    const story = store.db.stories.find((s) => s.id === req.params.id);
+    if (!story) return void res.status(404).json({ error: "Story not found." });
+    const isAuthor = story.authorId === req.authUser.id || story.authorHandle === req.authUser.email;
+    if (!isAuthor && !isAdminRole(req.authUser.role)) {
+      return void res.status(403).json({ error: "Only the story creator or an admin can archive this story." });
+    }
+    story.isArchived = req.body?.archived !== false;
+    story.updatedAt = new Date().toISOString();
     store.save();
     const baseUrl = getMediaBaseUrl(req);
     io.emit("stories:updated", { stories: store.db.stories.filter(isStoryVisibleOnFeed).map((st) => toClientStory(st, baseUrl)) });
@@ -1666,21 +2097,44 @@ async function startServer() {
       story.imageUrl = req.body.imageUrl || void 0;
       story.mediaType = req.body.imageUrl ? "photo" : "illustration";
     }
-    if (req.body?.musicTrackId) {
-      const track = store.db.musicLibrary.find((t) => t.id === req.body.musicTrackId);
-      if (track) {
-        story.musicTrackId = track.id;
-        story.musicTitle = track.title;
-        story.musicArtist = track.artist;
-        story.audioDataUrl = track.audioDataUrl;
+    if (typeof req.body?.musicTrackId === "string") {
+      if (!req.body.musicTrackId) {
+        story.musicTrackId = void 0;
+        story.musicTitle = "";
+        story.musicArtist = "";
+        story.audioDataUrl = void 0;
+      } else {
+        const track = store.db.musicLibrary.find((t) => t.id === req.body.musicTrackId);
+        if (track) {
+          story.musicTrackId = track.id;
+          story.musicTitle = track.title;
+          story.musicArtist = track.artist;
+          story.audioDataUrl = track.audioDataUrl;
+        }
       }
+    }
+    if (req.body?.elementPositions && typeof req.body.elementPositions === "object") {
+      story.elementPositions = req.body.elementPositions;
+    }
+    if (Array.isArray(req.body?.hiddenElements)) {
+      story.hiddenElements = req.body.hiddenElements.map(String).slice(0, 30);
+    }
+    if (req.body?.textPosition && typeof req.body.textPosition === "object") {
+      story.textPosition = req.body.textPosition;
+    }
+    if (typeof req.body?.location === "string") story.location = req.body.location.trim() || void 0;
+    if (Array.isArray(req.body?.mentions)) story.mentions = req.body.mentions.map((m) => String(m).trim()).filter(Boolean).slice(0, 10);
+    if (typeof req.body?.hashtag === "string") story.hashtag = req.body.hashtag.replace(/^#/, "").trim() || void 0;
+    if (typeof req.body?.linkUrl === "string") {
+      const safe = /^https?:\/\//i.test(req.body.linkUrl.trim()) ? req.body.linkUrl.trim().slice(0, 300) : "";
+      story.linkUrl = safe || void 0;
     }
     if (typeof req.body?.audioClipStartSec === "number") story.audioClipStartSec = req.body.audioClipStartSec;
     if (typeof req.body?.audioClipEndSec === "number") story.audioClipEndSec = req.body.audioClipEndSec;
     if (typeof req.body?.deletedFromFeed === "boolean" && isAdminRole(req.authUser.role)) {
       story.deletedFromFeed = req.body.deletedFromFeed;
     }
-    story.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    story.updatedAt = new Date().toISOString();
     recordActivity(io, req.authUser, "charcha", "STORY_UPDATED", `Updated story "${story.title}"`);
     store.save();
     const baseUrl = getMediaBaseUrl(req);
@@ -1699,7 +2153,7 @@ async function startServer() {
       store.db.stories = store.db.stories.filter((s) => s.id !== req.params.id);
     } else {
       story.deletedFromFeed = true;
-      story.deletedAt = (/* @__PURE__ */ new Date()).toISOString();
+      story.deletedAt = new Date().toISOString();
       story.deletedBy = req.authUser.email;
     }
     recordActivity(io, req.authUser, "charcha", "STORY_DELETED", `Removed story "${story.title}" from feed`);
@@ -1972,10 +2426,49 @@ async function startServer() {
       order.statusHistory.push({ status: `Rider: ${typedStage}`, at: nowIso });
     }
     order.updatedAt = nowIso;
+    if (typedStage === "Delivered") {
+      syncOrderToChaiClub(order, io, chaiClubHelpers);
+    }
+    const stageCustomer = resolveUserByOrder(order);
+    if (stageCustomer) {
+      const stageMap = {
+        Accepted: { title: `Rider Accepted: ${order.orderNumber}`, body: `${partner.name} has accepted your delivery and is heading to the kitchen.` },
+        PickedUp: { title: `Out for Delivery! 🛵`, body: `${partner.name} (${partner.vehicleNumber || "Rider"}) has picked up order ${order.orderNumber}.` },
+        Delivered: { title: `Order Delivered! ☕`, body: `Order ${order.orderNumber} delivered by ${partner.name}. Enjoy your hot chai!` },
+        Rejected: { title: `Finding New Rider: ${order.orderNumber}`, body: `Your order is being reassigned to the next available delivery partner.` }
+      };
+      const meta = stageMap[typedStage];
+      if (meta) {
+        notifyUser(
+          {
+            userId: stageCustomer.id,
+            title: meta.title,
+            body: meta.body,
+            category: "delivery",
+            eventType: `rider_stage_${typedStage.toLowerCase()}`,
+            priority: typedStage === "Delivered" || typedStage === "PickedUp" ? "high" : "normal",
+            route: "/orders",
+            relatedEntityId: order.id
+          },
+          io
+        );
+      }
+    }
+    notifyAdmins(
+      {
+        title: `Rider Update: ${order.orderNumber} (${typedStage})`,
+        body: `${partner.name} updated delivery stage to ${typedStage}.`,
+        category: "delivery",
+        eventType: `admin_rider_${typedStage.toLowerCase()}`,
+        route: "/admin",
+        relatedEntityId: order.id
+      },
+      io
+    );
     store.save({ collections: ["orders", "deliveryPartners", "notifications", "auditLogs"] });
     io.emit("delivery:partners_updated", { partners: store.db.deliveryPartners });
     emitOrderEvent("order:updated", order, true);
-    res.json({ order, partner });
+    res.json({ order: enrichOrderWithPartner(order), partner });
   });
   app.get("/api/admin/overview", requireAuth, requireAdmin, (req, res) => {
     const baseUrl = getMediaBaseUrl(req);
@@ -1986,7 +2479,7 @@ async function startServer() {
       heroSlides: store.db.heroSlides.slice().sort((a, b) => a.sortOrder - b.sortOrder).map((s) => toClientSlide(s, baseUrl)),
       musicLibrary: store.db.musicLibrary.map((t) => toClientTrack(t, baseUrl)),
       integrations: store.db.integrations,
-      orders: store.db.orders,
+      orders: store.db.orders.map(enrichOrderWithPartner),
       menuItems: store.db.menuItems.map((m) => toClientMenuItem(m, baseUrl)),
       ingredients: store.db.ingredients,
       recipes: store.db.recipes,
@@ -2153,6 +2646,11 @@ async function startServer() {
     io.emit("slides:updated", { heroSlides: store.db.heroSlides.filter((s) => s.active).map((s) => toClientSlide(s, baseUrl)) });
     res.json({ ok: true });
   });
+  app.get("/api/music", (req, res) => {
+    const baseUrl = getMediaBaseUrl(req);
+    const list = (store.db.musicLibrary || []).map((t) => toClientTrack(t, baseUrl));
+    res.json({ musicLibrary: list });
+  });
   app.post("/api/admin/music", requireAuth, requireAdmin, (req, res) => {
     const { title, artist = "Uploaded Audio", category = "Admin Upload", audioDataUrl, audioUrl, durationSec = 45 } = req.body || {};
     const cleanTitle = String(title || "").trim();
@@ -2184,6 +2682,7 @@ async function startServer() {
       title: cleanTitle,
       artist: String(artist || "Admin Upload").trim() || "Admin Upload",
       category,
+      isTrending: Boolean(req.body?.isTrending),
       audioDataUrl: rawAudio,
       durationSec: Number(durationSec) || 45,
       uploadedBy: req.authUser.email,
@@ -2195,6 +2694,20 @@ async function startServer() {
     const baseUrl = getMediaBaseUrl(req);
     io.emit("music:updated", { musicLibrary: store.db.musicLibrary.map((t) => toClientTrack(t, baseUrl)) });
     res.status(201).json({ track: toClientTrack(track, baseUrl) });
+  });
+  app.patch("/api/admin/music/:id", requireAuth, requireAdmin, (req, res) => {
+    const track = (store.db.musicLibrary || []).find((t) => t.id === req.params.id);
+    if (!track) return void res.status(404).json({ error: "Track not found." });
+    if (typeof req.body?.title === "string" && req.body.title.trim()) track.title = req.body.title.trim();
+    if (typeof req.body?.artist === "string") track.artist = req.body.artist.trim() || "Admin Upload";
+    if (typeof req.body?.category === "string" && req.body.category.trim()) track.category = req.body.category.trim();
+    if (typeof req.body?.isTrending === "boolean") track.isTrending = req.body.isTrending;
+    track.updatedAt = new Date().toISOString();
+    recordAudit(req.authUser, "MUSIC_UPDATED", track.title, `${track.category}`);
+    store.save({ syncMusic: true });
+    const baseUrl = getMediaBaseUrl(req);
+    io.emit("music:updated", { musicLibrary: store.db.musicLibrary.map((t) => toClientTrack(t, baseUrl)) });
+    res.json({ track: toClientTrack(track, baseUrl) });
   });
   app.delete("/api/admin/music/:id", requireAuth, requireAdmin, (req, res) => {
     store.db.musicLibrary = store.db.musicLibrary.filter((t) => t.id !== req.params.id);
@@ -2431,6 +2944,23 @@ async function startServer() {
       }
     } else {
       order.paymentDeclinedMessage = void 0;
+      const payUser = resolveUserByOrder(order);
+      if (payUser) {
+        notifyUser(
+          {
+            userId: payUser.id,
+            title: `Payment Verified: ${order.orderNumber}`,
+            body: `Aapka UPI payment (₹${order.totalAmount}) verify ho gaya hai! Kitchen ab order accept karega.`,
+            category: "payments",
+            eventType: "payment_verified",
+            priority: "high",
+            route: "/orders",
+            relatedEntityId: order.id,
+            idempotencyKey: `payment_verified:${order.id}`
+          },
+          io
+        );
+      }
     }
     if (!Array.isArray(order.statusHistory)) order.statusHistory = [];
     order.statusHistory.push({
@@ -2441,7 +2971,7 @@ async function startServer() {
     recordAudit(req.authUser, "UPI_PAYMENT_CHECK", order.orderNumber, `Marked UTR ${order.utrNumber || ""} as ${status}`);
     store.save({ collections: ORDER_HOT_COLLECTIONS });
     emitOrderEvent("order:updated", order);
-    res.json({ order, coinsReturned });
+    res.json({ order: enrichOrderWithPartner(order), coinsReturned });
   });
   app.post("/api/admin/orders/:id/status", requireAuth, requireAdmin, (req, res) => {
     const order = store.db.orders.find((o) => o.id === req.params.id);
@@ -2534,12 +3064,20 @@ async function startServer() {
     if (req.body?.refundStatus) {
       order.refundStatus = req.body.refundStatus;
       order.refundAmount = Number(req.body.refundAmount || order.totalAmount);
+      if (["Processed", "Refunded", "Completed"].includes(order.refundStatus)) {
+        adjustOrderOnReversal(order, `Refunded (${order.refundStatus})`, io);
+      }
     }
     order.updatedAt = nowIso;
+    if (nextStatus === "Delivered") {
+      syncOrderToChaiClub(order, io, chaiClubHelpers);
+    } else if (nextStatus === "Rejected" || nextStatus === "Cancelled") {
+      adjustOrderOnReversal(order, `Order ${nextStatus}`, io);
+    }
     recordAudit(req.authUser, "ORDER_STATUS_CHANGED", order.orderNumber, `Status=${order.status}`);
     store.save({ collections: ORDER_HOT_COLLECTIONS });
     emitOrderEvent("order:updated", order, true);
-    res.json({ order });
+    res.json({ order: enrichOrderWithPartner(order) });
   });
   app.post("/api/admin/orders/:id/dispatch", requireAuth, requireAdmin, (req, res) => {
     const order = store.db.orders.find((o) => o.id === req.params.id);
@@ -2570,9 +3108,43 @@ async function startServer() {
       note: `Dispatched to ${order.deliveryPartnerName || "rider"} by ${req.authUser.fullName}`
     });
     recordAudit(req.authUser, "ORDER_DISPATCHED", order.orderNumber, "Kitchen dispatched order for rider pickup");
+    const dispatchedUser = resolveUserByOrder(order);
+    if (dispatchedUser) {
+      notifyUser(
+        {
+          userId: dispatchedUser.id,
+          title: `Kitchen Dispatched: ${order.orderNumber}`,
+          body: `Garma-garam order ready hai aur ${order.deliveryPartnerName || "delivery partner"} ko dispatch ho chuka hai!`,
+          category: "delivery",
+          eventType: "order_dispatched",
+          priority: "high",
+          route: "/orders",
+          relatedEntityId: order.id,
+          idempotencyKey: `order_dispatched:${order.id}`
+        },
+        io
+      );
+    }
+    const dispatchedPartner = store.db.deliveryPartners.find((p) => p.id === order.deliveryPartnerId);
+    const partnerUser = resolveUserByPartner(dispatchedPartner);
+    if (partnerUser) {
+      notifyUser(
+        {
+          userId: partnerUser.id,
+          title: `Pickup Ready: ${order.orderNumber}`,
+          body: `Order ${order.orderNumber} (${order.area}) kitchen se pickup ke liye ready hai.`,
+          category: "delivery",
+          eventType: "rider_pickup_ready",
+          priority: "urgent",
+          route: "/delivery",
+          relatedEntityId: order.id
+        },
+        io
+      );
+    }
     store.save({ collections: ORDER_HOT_COLLECTIONS });
     emitOrderEvent("order:updated", order, true);
-    res.json({ order });
+    res.json({ order: enrichOrderWithPartner(order) });
   });
   const handleAssignRider = (req, res) => {
     const order = store.db.orders.find((o) => o.id === req.params.id);
@@ -2605,6 +3177,38 @@ async function startServer() {
       at: order.updatedAt
     });
     recordAudit(req.authUser, "RIDER_ASSIGNED", order.orderNumber, `Assigned ${partner.name}`);
+    const assignedCustomer = resolveUserByOrder(order);
+    if (assignedCustomer) {
+      notifyUser(
+        {
+          userId: assignedCustomer.id,
+          title: `Rider Assigned: ${partner.name} 🛵`,
+          body: `Order ${order.orderNumber} assigned to ${partner.name}${partner.vehicleNumber ? ` (${partner.vehicleNumber})` : ""}. Call option ab Order Status me active hai.`,
+          category: "delivery",
+          eventType: "rider_assigned",
+          priority: "high",
+          route: "/orders",
+          relatedEntityId: order.id
+        },
+        io
+      );
+    }
+    const riderUser = resolveUserByPartner(partner);
+    if (riderUser) {
+      notifyUser(
+        {
+          userId: riderUser.id,
+          title: `New Delivery Assigned: ${order.orderNumber}`,
+          body: `${order.customerName} · ${order.area} · ₹${order.totalAmount} (${order.paymentMethod})`,
+          category: "delivery",
+          eventType: "rider_order_assigned",
+          priority: "urgent",
+          route: "/delivery",
+          relatedEntityId: order.id
+        },
+        io
+      );
+    }
     store.save({ collections: ORDER_HOT_COLLECTIONS });
     io.emit("delivery:partners_updated", { partners: store.db.deliveryPartners });
     emitOrderEvent("order:updated", order, true);
