@@ -132,19 +132,19 @@ function notifyUser(payload, io = null) {
 
   const note = {
     id: `not_${crypto.randomUUID().slice(0, 8)}`,
-    userId,
+    userId: String(userId),
     title: sanitizeText(title, 120),
     body: sanitizeText(body, 320),
     route: safeRoute(route),
     category: resolvedCategory,
     eventType: sanitizeText(eventType, 60),
     priority: ["low", "normal", "high", "urgent"].includes(priority) ? priority : "normal",
-    relatedEntityId: relatedEntityId ? String(relatedEntityId) : void 0,
-    idempotencyKey: idempotencyKey ? String(idempotencyKey) : void 0,
     read: false,
     browserPushEligible: Boolean(prefs.browserPush),
     createdAt: new Date().toISOString()
   };
+  if (relatedEntityId) note.relatedEntityId = String(relatedEntityId);
+  if (idempotencyKey) note.idempotencyKey = String(idempotencyKey);
 
   store.db.notifications.unshift(note);
   pruneNotifications();
@@ -229,267 +229,325 @@ function registerNotificationRoutes(app, io, { requireAuth, requireAdmin, record
 
   // Current user's notifications with optional category filter & unread count
   app.get("/api/notifications", requireAuth, (req, res) => {
-    ensureNotificationStores();
-    const category = String(req.query.category || "all").toLowerCase();
-    const limit = Math.min(100, Math.max(10, Number(req.query.limit) || 50));
-    const allMine = store.db.notifications.filter((n) => n.userId === req.authUser.id);
-    const unreadCount = allMine.filter((n) => !n.read).length;
-    const filtered =
-      category && category !== "all"
-        ? allMine.filter((n) => (n.category || inferCategory(n.title, n.route)) === category)
-        : allMine;
-    const countsByCategory = { all: allMine.length };
-    for (const c of NOTIFICATION_CATEGORIES) countsByCategory[c] = 0;
-    for (const n of allMine) {
-      const cat = n.category || inferCategory(n.title, n.route);
-      countsByCategory[cat] = (countsByCategory[cat] || 0) + 1;
+    try {
+      ensureNotificationStores();
+      const category = String(req.query.category || "all").toLowerCase();
+      const limit = Math.min(100, Math.max(10, Number(req.query.limit) || 50));
+      const allMine = store.db.notifications.filter((n) => n && n.userId === req.authUser.id);
+      const unreadCount = allMine.filter((n) => !n.read).length;
+      const filtered =
+        category && category !== "all"
+          ? allMine.filter((n) => (n.category || inferCategory(n.title, n.route)) === category)
+          : allMine;
+      const countsByCategory = { all: allMine.length };
+      for (const c of NOTIFICATION_CATEGORIES) countsByCategory[c] = 0;
+      for (const n of allMine) {
+        const cat = n.category || inferCategory(n.title, n.route);
+        countsByCategory[cat] = (countsByCategory[cat] || 0) + 1;
+      }
+      res.json({
+        notifications: filtered.slice(0, limit).map((n) => ({
+          ...n,
+          category: n.category || inferCategory(n.title, n.route)
+        })),
+        unreadCount,
+        countsByCategory
+      });
+    } catch (err) {
+      console.error("[Notifications] GET /api/notifications error:", err);
+      res.status(500).json({ error: "Could not load notifications right now." });
     }
-    res.json({
-      notifications: filtered.slice(0, limit).map((n) => ({
-        ...n,
-        category: n.category || inferCategory(n.title, n.route)
-      })),
-      unreadCount,
-      countsByCategory
-    });
   });
 
   app.patch("/api/notifications/:id/read", requireAuth, (req, res) => {
-    ensureNotificationStores();
-    const note = store.db.notifications.find(
-      (n) => n.id === req.params.id && n.userId === req.authUser.id
-    );
-    if (!note) return void res.status(404).json({ error: "Notification not found." });
-    note.read = true;
-    note.readAt = new Date().toISOString();
-    store.save({ collections: ["notifications"] });
-    const unreadCount = store.db.notifications.filter((n) => n.userId === req.authUser.id && !n.read).length;
-    res.json({ notification: note, unreadCount });
+    try {
+      ensureNotificationStores();
+      const note = store.db.notifications.find(
+        (n) => n && n.id === req.params.id && n.userId === req.authUser.id
+      );
+      if (!note) return void res.status(404).json({ error: "Notification not found." });
+      note.read = true;
+      note.readAt = new Date().toISOString();
+      store.save({ collections: ["notifications"] });
+      const unreadCount = store.db.notifications.filter((n) => n && n.userId === req.authUser.id && !n.read).length;
+      res.json({ notification: note, unreadCount });
+    } catch (err) {
+      console.error("[Notifications] PATCH read error:", err);
+      res.status(500).json({ error: "Could not mark notification as read." });
+    }
   });
 
   app.patch("/api/notifications/read-all", requireAuth, (req, res) => {
-    ensureNotificationStores();
-    const nowIso = new Date().toISOString();
-    for (const n of store.db.notifications) {
-      if (n.userId === req.authUser.id && !n.read) {
-        n.read = true;
-        n.readAt = nowIso;
+    try {
+      ensureNotificationStores();
+      const nowIso = new Date().toISOString();
+      for (const n of store.db.notifications) {
+        if (n && n.userId === req.authUser.id && !n.read) {
+          n.read = true;
+          n.readAt = nowIso;
+        }
       }
+      store.save({ collections: ["notifications"] });
+      res.json({ ok: true, unreadCount: 0 });
+    } catch (err) {
+      console.error("[Notifications] PATCH read-all error:", err);
+      res.status(500).json({ error: "Could not mark notifications as read." });
     }
-    store.save({ collections: ["notifications"] });
-    res.json({ ok: true, unreadCount: 0 });
   });
 
   app.delete("/api/notifications/:id", requireAuth, (req, res) => {
-    ensureNotificationStores();
-    const idx = store.db.notifications.findIndex(
-      (n) => n.id === req.params.id && n.userId === req.authUser.id
-    );
-    if (idx === -1) return void res.status(404).json({ error: "Notification not found." });
-    store.db.notifications.splice(idx, 1);
-    store.save({ collections: ["notifications"] });
-    const unreadCount = store.db.notifications.filter((n) => n.userId === req.authUser.id && !n.read).length;
-    res.json({ ok: true, unreadCount });
+    try {
+      ensureNotificationStores();
+      const idx = store.db.notifications.findIndex(
+        (n) => n && n.id === req.params.id && n.userId === req.authUser.id
+      );
+      if (idx === -1) return void res.status(404).json({ error: "Notification not found." });
+      store.db.notifications.splice(idx, 1);
+      store.save({ collections: ["notifications"] });
+      const unreadCount = store.db.notifications.filter((n) => n && n.userId === req.authUser.id && !n.read).length;
+      res.json({ ok: true, unreadCount });
+    } catch (err) {
+      console.error("[Notifications] DELETE error:", err);
+      res.status(500).json({ error: "Could not delete notification." });
+    }
   });
 
   // Preferences
   app.get("/api/notifications/preferences", requireAuth, (req, res) => {
-    res.json({ preferences: getUserPreferences(req.authUser.id) });
+    try {
+      res.json({ preferences: getUserPreferences(req.authUser.id) });
+    } catch (err) {
+      console.error("[Notifications] GET preferences error:", err);
+      res.status(500).json({ error: "Could not load notification preferences." });
+    }
   });
 
   app.put("/api/notifications/preferences", requireAuth, (req, res) => {
-    const updated = saveUserPreferences(req.authUser.id, req.body || {});
-    store.save({ collections: ["notificationPreferences"] });
-    res.json({ preferences: updated });
+    try {
+      const updated = saveUserPreferences(req.authUser.id, req.body && typeof req.body === "object" ? req.body : {});
+      store.save({ collections: ["notificationPreferences"] });
+      res.json({ preferences: updated });
+    } catch (err) {
+      console.error("[Notifications] PUT preferences error:", err);
+      res.status(500).json({ error: "Could not save notification preferences." });
+    }
   });
 
   // Browser Push Permission Status Tracking (100% Free Native Notification API + Service Worker)
   app.get("/api/notifications/push/status", requireAuth, (req, res) => {
-    ensureNotificationStores();
-    const sub = store.db.notificationSubscriptions.find((s) => s.userId === req.authUser.id);
-    res.json({
-      subscribed: Boolean(sub && sub.status === "granted"),
-      status: sub?.status || "default",
-      updatedAt: sub?.updatedAt || null
-    });
+    try {
+      ensureNotificationStores();
+      const sub = store.db.notificationSubscriptions.find((s) => s && s.userId === req.authUser.id);
+      res.json({
+        subscribed: Boolean(sub && sub.status === "granted"),
+        status: sub?.status || "default",
+        updatedAt: sub?.updatedAt || null
+      });
+    } catch (err) {
+      console.error("[Notifications] GET push/status error:", err);
+      res.status(500).json({ error: "Could not load push status." });
+    }
   });
 
   app.post("/api/notifications/push/subscribe", requireAuth, (req, res) => {
-    ensureNotificationStores();
-    const rawStatus = String(req.body?.status || "granted").toLowerCase();
-    const status = ["granted", "denied", "default", "unsupported"].includes(rawStatus)
-      ? rawStatus
-      : "granted";
-    const deviceLabel = sanitizeText(req.body?.deviceLabel || req.headers["user-agent"] || "Web Browser", 100);
-    const nowIso = new Date().toISOString();
-    let sub = store.db.notificationSubscriptions.find((s) => s.userId === req.authUser.id);
-    if (!sub) {
-      sub = {
-        id: `nsub_${req.authUser.id}`,
-        userId: req.authUser.id,
-        userName: req.authUser.fullName,
-        userEmail: req.authUser.email,
-        userRole: req.authUser.role,
-        createdAt: nowIso
-      };
-      store.db.notificationSubscriptions.unshift(sub);
+    try {
+      ensureNotificationStores();
+      const bodyObj = req.body && typeof req.body === "object" ? req.body : {};
+      const rawStatus = String(bodyObj.status || "granted").toLowerCase();
+      const status = ["granted", "denied", "default", "unsupported"].includes(rawStatus)
+        ? rawStatus
+        : "granted";
+      const deviceLabel = sanitizeText(bodyObj.deviceLabel || req.headers["user-agent"] || "Web Browser", 100);
+      const nowIso = new Date().toISOString();
+      let sub = store.db.notificationSubscriptions.find((s) => s && s.userId === req.authUser.id);
+      if (!sub) {
+        sub = {
+          id: `nsub_${req.authUser.id}`,
+          userId: req.authUser.id,
+          userName: req.authUser.fullName || "User",
+          userEmail: req.authUser.email || "",
+          userRole: req.authUser.role || "customer",
+          createdAt: nowIso
+        };
+        store.db.notificationSubscriptions.unshift(sub);
+      }
+      sub.userName = req.authUser.fullName || "User";
+      sub.userEmail = req.authUser.email || "";
+      sub.userRole = req.authUser.role || "customer";
+      sub.status = status;
+      sub.deviceLabel = deviceLabel;
+      sub.updatedAt = nowIso;
+      if (status === "granted") {
+        sub.enabledAt = nowIso;
+        saveUserPreferences(req.authUser.id, { browserPush: true });
+      } else if (status === "denied") {
+        saveUserPreferences(req.authUser.id, { browserPush: false });
+      }
+      store.save({ collections: ["notificationSubscriptions", "notificationPreferences"] });
+      res.json({ ok: true, subscription: sub });
+    } catch (err) {
+      console.error("[Notifications] POST push/subscribe error:", err);
+      res.status(500).json({ error: "Could not update push subscription." });
     }
-    sub.userName = req.authUser.fullName;
-    sub.userEmail = req.authUser.email;
-    sub.userRole = req.authUser.role;
-    sub.status = status;
-    sub.deviceLabel = deviceLabel;
-    sub.updatedAt = nowIso;
-    if (status === "granted") {
-      sub.enabledAt = nowIso;
-      saveUserPreferences(req.authUser.id, { browserPush: true });
-    } else if (status === "denied") {
-      saveUserPreferences(req.authUser.id, { browserPush: false });
-    }
-    store.save({ collections: ["notificationSubscriptions", "notificationPreferences"] });
-    res.json({ ok: true, subscription: sub });
   });
 
   app.delete("/api/notifications/push/unsubscribe", requireAuth, (req, res) => {
-    ensureNotificationStores();
-    const sub = store.db.notificationSubscriptions.find((s) => s.userId === req.authUser.id);
-    if (sub) {
-      sub.status = "default";
-      sub.updatedAt = new Date().toISOString();
+    try {
+      ensureNotificationStores();
+      const sub = store.db.notificationSubscriptions.find((s) => s && s.userId === req.authUser.id);
+      if (sub) {
+        sub.status = "default";
+        sub.updatedAt = new Date().toISOString();
+      }
+      saveUserPreferences(req.authUser.id, { browserPush: false });
+      store.save({ collections: ["notificationSubscriptions", "notificationPreferences"] });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("[Notifications] DELETE push/unsubscribe error:", err);
+      res.status(500).json({ error: "Could not unsubscribe push notifications." });
     }
-    saveUserPreferences(req.authUser.id, { browserPush: false });
-    store.save({ collections: ["notificationSubscriptions", "notificationPreferences"] });
-    res.json({ ok: true });
   });
 
   // Admin Notification Dashboard — see who allowed/denied push + live stats + recent logs
   app.get("/api/admin/notifications/dashboard", requireAuth, requireAdmin, (_req, res) => {
-    ensureNotificationStores();
-    const allNotes = store.db.notifications;
-    const unreadCount = allNotes.filter((n) => !n.read).length;
-    const readCount = allNotes.length - unreadCount;
-    const subs = store.db.notificationSubscriptions;
-    const subMap = new Map(subs.map((s) => [s.userId, s]));
+    try {
+      ensureNotificationStores();
+      const allNotes = store.db.notifications.filter(Boolean);
+      const unreadCount = allNotes.filter((n) => !n.read).length;
+      const readCount = allNotes.length - unreadCount;
+      const subs = store.db.notificationSubscriptions.filter(Boolean);
+      const subMap = new Map(subs.map((s) => [s.userId, s]));
+      const usersList = Array.isArray(store.db.users) ? store.db.users : [];
 
-    const countsByCategory = {};
-    for (const c of NOTIFICATION_CATEGORIES) countsByCategory[c] = 0;
-    for (const n of allNotes) {
-      const cat = n.category || inferCategory(n.title, n.route);
-      countsByCategory[cat] = (countsByCategory[cat] || 0) + 1;
-    }
+      const countsByCategory = {};
+      for (const c of NOTIFICATION_CATEGORIES) countsByCategory[c] = 0;
+      for (const n of allNotes) {
+        const cat = n.category || inferCategory(n.title, n.route);
+        countsByCategory[cat] = (countsByCategory[cat] || 0) + 1;
+      }
 
-    const usersDirectory = (store.db.users || []).map((u) => {
-      const sub = subMap.get(u.id);
-      const myNotes = allNotes.filter((n) => n.userId === u.id);
-      return {
-        userId: u.id,
-        fullName: u.fullName,
-        email: u.email,
-        phone: u.phone,
-        role: u.role,
-        pushStatus: sub?.status || "default",
-        deviceLabel: sub?.deviceLabel || "—",
-        updatedAt: sub?.updatedAt || null,
-        totalNotifications: myNotes.length,
-        unreadNotifications: myNotes.filter((n) => !n.read).length
-      };
-    });
-
-    const grantedCount = usersDirectory.filter((u) => u.pushStatus === "granted").length;
-    const deniedCount = usersDirectory.filter((u) => u.pushStatus === "denied").length;
-    const defaultCount = usersDirectory.filter((u) => u.pushStatus === "default").length;
-
-    res.json({
-      stats: {
-        totalSent: allNotes.length,
-        unreadCount,
-        readCount,
-        grantedCount,
-        deniedCount,
-        defaultCount,
-        totalUsers: usersDirectory.length,
-        countsByCategory
-      },
-      users: usersDirectory.sort((a, b) => {
-        const rank = { granted: 0, denied: 1, default: 2, unsupported: 3 };
-        return (rank[a.pushStatus] ?? 9) - (rank[b.pushStatus] ?? 9);
-      }),
-      recentLogs: allNotes.slice(0, 60).map((n) => {
-        const target = store.db.users.find((u) => u.id === n.userId);
+      const usersDirectory = usersList.map((u) => {
+        const sub = subMap.get(u.id);
+        const myNotes = allNotes.filter((n) => n.userId === u.id);
         return {
-          ...n,
-          category: n.category || inferCategory(n.title, n.route),
-          recipientName: target?.fullName || n.userId,
-          recipientRole: target?.role || "customer"
+          userId: u.id,
+          fullName: u.fullName || u.username || "User",
+          email: u.email || "",
+          phone: u.phone || "",
+          role: u.role || "customer",
+          pushStatus: sub?.status || "default",
+          deviceLabel: sub?.deviceLabel || "—",
+          updatedAt: sub?.updatedAt || null,
+          totalNotifications: myNotes.length,
+          unreadNotifications: myNotes.filter((n) => !n.read).length
         };
-      })
-    });
+      });
+
+      const grantedCount = usersDirectory.filter((u) => u.pushStatus === "granted").length;
+      const deniedCount = usersDirectory.filter((u) => u.pushStatus === "denied").length;
+      const defaultCount = usersDirectory.filter((u) => u.pushStatus === "default").length;
+
+      res.json({
+        stats: {
+          totalSent: allNotes.length,
+          unreadCount,
+          readCount,
+          grantedCount,
+          deniedCount,
+          defaultCount,
+          totalUsers: usersDirectory.length,
+          countsByCategory
+        },
+        users: usersDirectory.sort((a, b) => {
+          const rank = { granted: 0, denied: 1, default: 2, unsupported: 3 };
+          return (rank[a.pushStatus] ?? 9) - (rank[b.pushStatus] ?? 9);
+        }),
+        recentLogs: allNotes.slice(0, 60).map((n) => {
+          const target = usersList.find((u) => u.id === n.userId);
+          return {
+            ...n,
+            category: n.category || inferCategory(n.title, n.route),
+            recipientName: target?.fullName || n.userId,
+            recipientRole: target?.role || "customer"
+          };
+        })
+      });
+    } catch (err) {
+      console.error("[Notifications] GET admin dashboard error:", err);
+      res.status(500).json({ error: "Could not load admin notification dashboard." });
+    }
   });
 
   // Admin Broadcast / Targeted Notification Sender
   app.post("/api/admin/notifications/send", requireAuth, requireAdmin, (req, res) => {
-    ensureNotificationStores();
-    const {
-      audience = "all",
-      targetUserId,
-      title,
-      body,
-      category = "offers",
-      priority = "normal",
-      route = "/"
-    } = req.body || {};
+    try {
+      ensureNotificationStores();
+      const {
+        audience = "all",
+        targetUserId,
+        title,
+        body,
+        category = "offers",
+        priority = "normal",
+        route = "/"
+      } = req.body && typeof req.body === "object" ? req.body : {};
 
-    if (!title || !body) {
-      res.status(400).json({ error: "Title and message body are required." });
-      return;
+      if (!title || !body) {
+        res.status(400).json({ error: "Title and message body are required." });
+        return;
+      }
+
+      const usersList = Array.isArray(store.db.users) ? store.db.users : [];
+      const cleanCategory = NOTIFICATION_CATEGORIES.includes(category) ? category : "offers";
+      const subMap = new Map(store.db.notificationSubscriptions.filter(Boolean).map((s) => [s.userId, s]));
+      let recipients = [];
+
+      if (audience === "user" && targetUserId) {
+        const target = usersList.find((u) => u.id === targetUserId);
+        if (!target) return void res.status(404).json({ error: "Target user not found." });
+        recipients = [target];
+      } else if (audience === "opted_in") {
+        recipients = usersList.filter((u) => subMap.get(u.id)?.status === "granted");
+      } else if (audience === "customers") {
+        recipients = usersList.filter((u) => u.role === "customer");
+      } else if (audience === "staff") {
+        recipients = usersList.filter((u) => isAdminRole(u.role));
+      } else {
+        recipients = usersList;
+      }
+
+      let delivered = 0;
+      for (const user of recipients) {
+        const note = notifyUser(
+          {
+            userId: user.id,
+            title,
+            body,
+            category: cleanCategory,
+            eventType: `admin_broadcast_${audience}`,
+            priority,
+            route,
+            force: true
+          },
+          io
+        );
+        if (note) delivered += 1;
+      }
+
+      if (recordAudit) {
+        recordAudit(
+          req.authUser,
+          "NOTIFICATION_BROADCAST",
+          audience,
+          `Sent "${sanitizeText(title, 60)}" to ${delivered} user(s)`
+        );
+      }
+      store.save({ collections: ["notifications", "auditLogs"] });
+      res.json({ ok: true, delivered });
+    } catch (err) {
+      console.error("[Notifications] POST admin send error:", err);
+      res.status(500).json({ error: "Could not send notification right now." });
     }
-
-    const cleanCategory = NOTIFICATION_CATEGORIES.includes(category) ? category : "offers";
-    const subMap = new Map(store.db.notificationSubscriptions.map((s) => [s.userId, s]));
-    let recipients = [];
-
-    if (audience === "user" && targetUserId) {
-      const target = store.db.users.find((u) => u.id === targetUserId);
-      if (!target) return void res.status(404).json({ error: "Target user not found." });
-      recipients = [target];
-    } else if (audience === "opted_in") {
-      recipients = store.db.users.filter((u) => subMap.get(u.id)?.status === "granted");
-    } else if (audience === "customers") {
-      recipients = store.db.users.filter((u) => u.role === "customer");
-    } else if (audience === "staff") {
-      recipients = store.db.users.filter((u) => isAdminRole(u.role));
-    } else {
-      recipients = store.db.users;
-    }
-
-    let delivered = 0;
-    for (const user of recipients) {
-      const note = notifyUser(
-        {
-          userId: user.id,
-          title,
-          body,
-          category: cleanCategory,
-          eventType: `admin_broadcast_${audience}`,
-          priority,
-          route,
-          force: true
-        },
-        io
-      );
-      if (note) delivered += 1;
-    }
-
-    if (recordAudit) {
-      recordAudit(
-        req.authUser,
-        "NOTIFICATION_BROADCAST",
-        audience,
-        `Sent "${sanitizeText(title, 60)}" to ${delivered} user(s)`
-      );
-    }
-    store.save({ collections: ["notifications", "auditLogs"] });
-    res.json({ ok: true, delivered });
   });
 }
 
