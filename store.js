@@ -6,6 +6,9 @@ import {
   ActivityLogModel,
   AgreementModel,
   AuditLogModel,
+  CampaignAuditLogModel,
+  CampaignMemberModel,
+  CampaignRewardModel,
   ChallengeModel,
   CommunityPostModel,
   CouponModel,
@@ -18,11 +21,14 @@ import {
   IngredientModel,
   MenuItemModel,
   MusicTrackModel,
+  NotificationPreferenceModel,
+  NotificationSubscriptionModel,
   OrderModel,
   ProjectModel,
   PromoBannerModel,
   RecipeMappingModel,
   ReferralRecordModel,
+  RewardPayoutModel,
   SessionModel,
   SupplierModel,
   SupportTicketModel,
@@ -31,6 +37,51 @@ import {
   UserModel,
   UserNotificationModel
 } from "./models/MernModels.js";
+function buildDefaultChaiClubCampaign() {
+  const now = new Date();
+  const plusDays = (days) => new Date(now.getTime() + days * 864e5).toISOString();
+  return {
+    id: "chai_club_50_v1",
+    title: "Chai Club 50 & Mystery Box",
+    subtitle: "Order 50 qualifying chai to unlock guaranteed cashback, lucky draw & mystery boxes every 5 chai!",
+    status: "Active",
+    announcementDate: plusDays(-2),
+    startDate: plusDays(-1),
+    tier1Deadline: plusDays(30),
+    tier2Deadline: plusDays(60),
+    drawDate: plusDays(62),
+    resultDate: plusDays(64),
+    rewardExpiryDate: plusDays(90),
+    mysteryBoxEnabled: true,
+    mysteryBoxInterval: 5,
+    targetChai: 50,
+    mysteryBoxPrizeLabel: "1 Cup Free Chai",
+    coinsPerChai: 5,
+    highOrderThreshold: 250,
+    highOrderFillCount: 3,
+    countAllItems: false,
+    tier1Target: 25,
+    tier1MinCashback: 150,
+    tier1MaxCashback: 500,
+    tier2Target: 50,
+    tier2MinCashback: 200,
+    tier2MaxCashback: 1000,
+    tier2MaxWinners: 10,
+    tier2WinProbabilityPct: 25,
+    tier2Budget: 10000,
+    tier2BudgetUsed: 0,
+    tier2DrawRunAt: null,
+    tier2DrawCompleted: false,
+    cashSplitPct: 70,
+    coinSplitPct: 30,
+    coinConversionRate: 1,
+    termsText: "1. Only Delivered qualifying orders count toward the 50-chai goal (Cancelled/Rejected/Refunded orders are excluded). 2. Orders worth ₹250 or more boost your current Mystery Box bar by 3 chai slots. 3. Every 5 chai unlocks a Mystery Box that can be claimed and converted into Wallet Coins (5 coins per chai). 4. Tier 1 (25 chai before Tier 1 deadline) unlocks a guaranteed random cashback split 70% Cash / 30% Wallet Coins automatically via server randomization. 5. Tier 2 (50 total chai before Tier 2 deadline) enters the random lucky draw — not guaranteed. 6. Wallet Coins can be used for orders only and can never be converted to cash or UPI payout. 7. Payouts snapshot your saved UPI ID at the time of request.",
+    version: 1,
+    versionHistory: [],
+    updatedAt: now.toISOString(),
+    updatedBy: "System"
+  };
+}
 const FESTIVAL_PRESETS = {
   default: {
     presetKey: "default",
@@ -1679,7 +1730,14 @@ function createInitialSeed() {
     messages,
     notifications,
     activities,
-    sessions: []
+    sessions: [],
+    chaiClubCampaign: buildDefaultChaiClubCampaign(),
+    campaignMembers: [],
+    campaignRewards: [],
+    rewardPayouts: [],
+    campaignAuditLogs: [],
+    notificationPreferences: [],
+    notificationSubscriptions: []
   });
 }
 function normalizeDatabaseState(parsed) {
@@ -1745,6 +1803,21 @@ function normalizeDatabaseState(parsed) {
   if (!Array.isArray(parsed.storeSettings.socialLinks)) {
     parsed.storeSettings.socialLinks = DEFAULT_SOCIAL_LINKS.map((s) => ({ ...s }));
   }
+  const defaultCampaign = buildDefaultChaiClubCampaign();
+  if (!parsed.chaiClubCampaign || typeof parsed.chaiClubCampaign !== "object") {
+    parsed.chaiClubCampaign = defaultCampaign;
+  } else {
+    parsed.chaiClubCampaign = { ...defaultCampaign, ...parsed.chaiClubCampaign };
+    if (!Array.isArray(parsed.chaiClubCampaign.versionHistory)) {
+      parsed.chaiClubCampaign.versionHistory = [];
+    }
+  }
+  if (!Array.isArray(parsed.campaignMembers)) parsed.campaignMembers = [];
+  if (!Array.isArray(parsed.campaignRewards)) parsed.campaignRewards = [];
+  if (!Array.isArray(parsed.rewardPayouts)) parsed.rewardPayouts = [];
+  if (!Array.isArray(parsed.campaignAuditLogs)) parsed.campaignAuditLogs = [];
+  if (!Array.isArray(parsed.notificationPreferences)) parsed.notificationPreferences = [];
+  if (!Array.isArray(parsed.notificationSubscriptions)) parsed.notificationSubscriptions = [];
   return parsed;
 }
 function stripMongoMeta(docs) {
@@ -1795,9 +1868,15 @@ const COLLECTION_SYNC_SPECS = {
   activities: [ActivityLogModel],
   heroSlides: [HeroSlideModel],
   musicLibrary: [MusicTrackModel],
-  sessions: [SessionModel]
+  sessions: [SessionModel],
+  campaignMembers: [CampaignMemberModel],
+  campaignRewards: [CampaignRewardModel],
+  rewardPayouts: [RewardPayoutModel],
+  campaignAuditLogs: [CampaignAuditLogModel],
+  notificationPreferences: [NotificationPreferenceModel],
+  notificationSubscriptions: [NotificationSubscriptionModel]
 };
-const SYSTEM_CONFIG_KEYS = new Set(["storeSettings", "festivalTheme", "integrations"]);
+const SYSTEM_CONFIG_KEYS = new Set(["storeSettings", "festivalTheme", "integrations", "chaiClubCampaign"]);
 async function writeFullStateToMongo(state, options = {}) {
   if (!isMongoConnected()) return;
   const targetCollections = Array.isArray(options.collections) && options.collections.length > 0
@@ -1807,17 +1886,19 @@ async function writeFullStateToMongo(state, options = {}) {
   const tasks = [];
   const shouldSyncConfig = !targetCollections || [...SYSTEM_CONFIG_KEYS].some((k) => targetCollections.has(k));
   if (shouldSyncConfig && state.storeSettings && state.festivalTheme && state.integrations) {
+    const configSet = {
+      key: "singleton",
+      storeSettings: state.storeSettings,
+      festivalTheme: state.festivalTheme,
+      integrations: state.integrations
+    };
+    if (state.chaiClubCampaign) {
+      configSet.chaiClubCampaign = state.chaiClubCampaign;
+    }
     tasks.push(
       SystemConfigModel.updateOne(
         { key: "singleton" },
-        {
-          $set: {
-            key: "singleton",
-            storeSettings: state.storeSettings,
-            festivalTheme: state.festivalTheme,
-            integrations: state.integrations
-          }
-        },
+        { $set: configSet },
         { upsert: true }
       )
     );
@@ -1867,7 +1948,13 @@ async function readFullStateFromMongo() {
     activities,
     heroSlides,
     musicLibrary,
-    sessions
+    sessions,
+    campaignMembers,
+    campaignRewards,
+    rewardPayouts,
+    campaignAuditLogs,
+    notificationPreferences,
+    notificationSubscriptions
   ] = await Promise.all([
     UserModel.find().lean(),
     MenuItemModel.find().lean(),
@@ -1894,12 +1981,19 @@ async function readFullStateFromMongo() {
     ActivityLogModel.find().lean(),
     HeroSlideModel.find().lean(),
     MusicTrackModel.find().lean(),
-    SessionModel.find().lean()
+    SessionModel.find().lean(),
+    CampaignMemberModel.find().lean(),
+    CampaignRewardModel.find().lean(),
+    RewardPayoutModel.find().lean(),
+    CampaignAuditLogModel.find().lean(),
+    NotificationPreferenceModel.find().lean(),
+    NotificationSubscriptionModel.find().lean()
   ]);
   const rawState = {
     storeSettings: configDoc.storeSettings,
     festivalTheme: configDoc.festivalTheme,
     integrations: configDoc.integrations,
+    chaiClubCampaign: configDoc.chaiClubCampaign,
     users: stripMongoMeta(users),
     menuItems: stripMongoMeta(menuItems),
     orders: stripMongoMeta(orders),
@@ -1925,7 +2019,13 @@ async function readFullStateFromMongo() {
     activities: stripMongoMeta(activities),
     heroSlides: stripMongoMeta(heroSlides),
     musicLibrary: stripMongoMeta(musicLibrary),
-    sessions: stripMongoMeta(sessions)
+    sessions: stripMongoMeta(sessions),
+    campaignMembers: stripMongoMeta(campaignMembers),
+    campaignRewards: stripMongoMeta(campaignRewards),
+    rewardPayouts: stripMongoMeta(rewardPayouts),
+    campaignAuditLogs: stripMongoMeta(campaignAuditLogs),
+    notificationPreferences: stripMongoMeta(notificationPreferences),
+    notificationSubscriptions: stripMongoMeta(notificationSubscriptions)
   };
   return normalizeDatabaseState(rawState);
 }
@@ -2020,6 +2120,9 @@ class StoreManager {
           snapshot.storeSettings = JSON.parse(JSON.stringify(this.db.storeSettings));
           snapshot.festivalTheme = JSON.parse(JSON.stringify(this.db.festivalTheme));
           snapshot.integrations = JSON.parse(JSON.stringify(this.db.integrations));
+          if (this.db.chaiClubCampaign) {
+            snapshot.chaiClubCampaign = JSON.parse(JSON.stringify(this.db.chaiClubCampaign));
+          }
         }
       } else {
         const { musicLibrary, ...rest } = this.db;
@@ -2057,6 +2160,7 @@ export {
   DEFAULT_SOCIAL_LINKS,
   FESTIVAL_PRESETS,
   PROFESSIONAL_FIELDS,
+  buildDefaultChaiClubCampaign,
   deriveCardExpiry,
   generateUniqueLoyaltyCardNumber,
   hashPassword,
