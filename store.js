@@ -19,6 +19,12 @@ import {
   HeroSlideModel,
   IdeaModel,
   IngredientModel,
+  IppApplicationModel,
+  IppAuditLogModel,
+  IppCommissionModel,
+  IppMarketingAssetModel,
+  IppPayoutModel,
+  IppReferralClickModel,
   MenuItemModel,
   MusicTrackModel,
   NotificationPreferenceModel,
@@ -35,7 +41,8 @@ import {
   SystemConfigModel,
   TapriStoryModel,
   UserModel,
-  UserNotificationModel
+  UserNotificationModel,
+  VisitorEventModel
 } from "./models/MernModels.js";
 function buildDefaultChaiClubCampaign() {
   const now = new Date();
@@ -1737,7 +1744,14 @@ function createInitialSeed() {
     rewardPayouts: [],
     campaignAuditLogs: [],
     notificationPreferences: [],
-    notificationSubscriptions: []
+    notificationSubscriptions: [],
+    ippApplications: [],
+    ippReferralClicks: [],
+    ippCommissions: [],
+    ippPayouts: [],
+    ippMarketingAssets: [],
+    ippAuditLogs: [],
+    visitorEvents: []
   });
 }
 function normalizeDatabaseState(parsed) {
@@ -1818,6 +1832,13 @@ function normalizeDatabaseState(parsed) {
   if (!Array.isArray(parsed.campaignAuditLogs)) parsed.campaignAuditLogs = [];
   if (!Array.isArray(parsed.notificationPreferences)) parsed.notificationPreferences = [];
   if (!Array.isArray(parsed.notificationSubscriptions)) parsed.notificationSubscriptions = [];
+  if (!Array.isArray(parsed.ippApplications)) parsed.ippApplications = [];
+  if (!Array.isArray(parsed.ippReferralClicks)) parsed.ippReferralClicks = [];
+  if (!Array.isArray(parsed.ippCommissions)) parsed.ippCommissions = [];
+  if (!Array.isArray(parsed.ippPayouts)) parsed.ippPayouts = [];
+  if (!Array.isArray(parsed.ippMarketingAssets)) parsed.ippMarketingAssets = [];
+  if (!Array.isArray(parsed.ippAuditLogs)) parsed.ippAuditLogs = [];
+  if (!Array.isArray(parsed.visitorEvents)) parsed.visitorEvents = [];
   return parsed;
 }
 function stripMongoMeta(docs) {
@@ -1874,9 +1895,16 @@ const COLLECTION_SYNC_SPECS = {
   rewardPayouts: [RewardPayoutModel],
   campaignAuditLogs: [CampaignAuditLogModel],
   notificationPreferences: [NotificationPreferenceModel],
-  notificationSubscriptions: [NotificationSubscriptionModel]
+  notificationSubscriptions: [NotificationSubscriptionModel],
+  ippApplications: [IppApplicationModel],
+  ippReferralClicks: [IppReferralClickModel],
+  ippCommissions: [IppCommissionModel],
+  ippPayouts: [IppPayoutModel],
+  ippMarketingAssets: [IppMarketingAssetModel],
+  ippAuditLogs: [IppAuditLogModel],
+  visitorEvents: [VisitorEventModel]
 };
-const SYSTEM_CONFIG_KEYS = new Set(["storeSettings", "festivalTheme", "integrations", "chaiClubCampaign"]);
+const SYSTEM_CONFIG_KEYS = new Set(["storeSettings", "festivalTheme", "integrations", "chaiClubCampaign", "ippSettings"]);
 async function writeFullStateToMongo(state, options = {}) {
   if (!isMongoConnected()) return;
   const targetCollections = Array.isArray(options.collections) && options.collections.length > 0
@@ -1894,6 +1922,9 @@ async function writeFullStateToMongo(state, options = {}) {
     };
     if (state.chaiClubCampaign) {
       configSet.chaiClubCampaign = state.chaiClubCampaign;
+    }
+    if (state.ippSettings) {
+      configSet.ippSettings = state.ippSettings;
     }
     tasks.push(
       SystemConfigModel.updateOne(
@@ -1954,7 +1985,14 @@ async function readFullStateFromMongo() {
     rewardPayouts,
     campaignAuditLogs,
     notificationPreferences,
-    notificationSubscriptions
+    notificationSubscriptions,
+    ippApplications,
+    ippReferralClicks,
+    ippCommissions,
+    ippPayouts,
+    ippMarketingAssets,
+    ippAuditLogs,
+    visitorEvents
   ] = await Promise.all([
     UserModel.find().lean(),
     MenuItemModel.find().lean(),
@@ -1987,13 +2025,21 @@ async function readFullStateFromMongo() {
     RewardPayoutModel.find().lean(),
     CampaignAuditLogModel.find().lean(),
     NotificationPreferenceModel.find().lean(),
-    NotificationSubscriptionModel.find().lean()
+    NotificationSubscriptionModel.find().lean(),
+    IppApplicationModel.find().lean(),
+    IppReferralClickModel.find().lean(),
+    IppCommissionModel.find().lean(),
+    IppPayoutModel.find().lean(),
+    IppMarketingAssetModel.find().lean(),
+    IppAuditLogModel.find().lean(),
+    VisitorEventModel.find().lean()
   ]);
   const rawState = {
     storeSettings: configDoc.storeSettings,
     festivalTheme: configDoc.festivalTheme,
     integrations: configDoc.integrations,
     chaiClubCampaign: configDoc.chaiClubCampaign,
+    ippSettings: configDoc.ippSettings,
     users: stripMongoMeta(users),
     menuItems: stripMongoMeta(menuItems),
     orders: stripMongoMeta(orders),
@@ -2025,7 +2071,14 @@ async function readFullStateFromMongo() {
     rewardPayouts: stripMongoMeta(rewardPayouts),
     campaignAuditLogs: stripMongoMeta(campaignAuditLogs),
     notificationPreferences: stripMongoMeta(notificationPreferences),
-    notificationSubscriptions: stripMongoMeta(notificationSubscriptions)
+    notificationSubscriptions: stripMongoMeta(notificationSubscriptions),
+    ippApplications: stripMongoMeta(ippApplications),
+    ippReferralClicks: stripMongoMeta(ippReferralClicks),
+    ippCommissions: stripMongoMeta(ippCommissions),
+    ippPayouts: stripMongoMeta(ippPayouts),
+    ippMarketingAssets: stripMongoMeta(ippMarketingAssets),
+    ippAuditLogs: stripMongoMeta(ippAuditLogs),
+    visitorEvents: stripMongoMeta(visitorEvents)
   };
   return normalizeDatabaseState(rawState);
 }
@@ -2122,6 +2175,9 @@ class StoreManager {
           snapshot.integrations = JSON.parse(JSON.stringify(this.db.integrations));
           if (this.db.chaiClubCampaign) {
             snapshot.chaiClubCampaign = JSON.parse(JSON.stringify(this.db.chaiClubCampaign));
+          }
+          if (this.db.ippSettings) {
+            snapshot.ippSettings = JSON.parse(JSON.stringify(this.db.ippSettings));
           }
         }
       } else {
