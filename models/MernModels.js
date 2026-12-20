@@ -51,6 +51,13 @@ const RewardPayoutModel = buildEntityModel("RewardPayout", "rewardpayouts", "id"
 const CampaignAuditLogModel = buildEntityModel("CampaignAuditLog", "campaignauditlogs", "id", ["userId", "action"]);
 const NotificationPreferenceModel = buildEntityModel("NotificationPreference", "notificationpreferences", "id", ["userId"]);
 const NotificationSubscriptionModel = buildEntityModel("NotificationSubscription", "notificationsubscriptions", "id", ["userId", "status"]);
+const IppApplicationModel = buildEntityModel("IppApplication", "ippapplications", "id", ["userId", "email", "referralCode", "status"]);
+const IppReferralClickModel = buildEntityModel("IppReferralClick", "ippreferralclicks", "id", ["influencerId", "referralCode"]);
+const IppCommissionModel = buildEntityModel("IppCommission", "ippcommissions", "id", ["influencerId", "orderId", "category", "status"]);
+const IppPayoutModel = buildEntityModel("IppPayout", "ipppayouts", "id", ["influencerId", "status"]);
+const IppMarketingAssetModel = buildEntityModel("IppMarketingAsset", "ippmarketingassets", "id", ["type"]);
+const IppAuditLogModel = buildEntityModel("IppAuditLog", "ippauditlogs", "id", ["action", "targetId"]);
+const VisitorEventModel = buildEntityModel("VisitorEvent", "visitorevents", "id", ["sessionId", "area", "userId"]);
 export {
   ActivityLogModel,
   AgreementModel,
@@ -68,6 +75,12 @@ export {
   HeroSlideModel,
   IdeaModel,
   IngredientModel,
+  IppApplicationModel,
+  IppAuditLogModel,
+  IppCommissionModel,
+  IppMarketingAssetModel,
+  IppPayoutModel,
+  IppReferralClickModel,
   MenuItemModel,
   MusicTrackModel,
   NotificationPreferenceModel,
@@ -84,5 +97,6 @@ export {
   SystemConfigModel,
   TapriStoryModel,
   UserModel,
-  UserNotificationModel
+  UserNotificationModel,
+  VisitorEventModel
 };
