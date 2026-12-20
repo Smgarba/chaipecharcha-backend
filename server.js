@@ -32,6 +32,13 @@ import {
   resolveUserByOrder,
   resolveUserByPartner
 } from "./notificationService.js";
+import {
+  attributeOrderToInfluencer,
+  registerIppRoutes,
+  reverseOrderFromIpp,
+  syncOrderToIpp
+} from "./ippService.js";
+import { registerVisitorRoutes } from "./visitorService.js";
 let activeSocketIo = null;
 const BACKEND_ONLY = Boolean(
   process.argv.includes("--backend-only") ||
@@ -423,7 +430,7 @@ async function startServer() {
       service: "chai-pe-charcha-itn-api",
       stack: "MERN",
       mode: BACKEND_ONLY ? "backend-only" : process.env.NODE_ENV || "development",
-      features: ["notifications", "music-library", "chai-club", "stories-v2"],
+      features: ["notifications", "music-library", "chai-club", "stories-v2", "ipp", "live-map"],
       dbReady,
       db: getMongoStatus(),
       uptimeSec: Math.round(process.uptime()),
@@ -719,6 +726,8 @@ async function startServer() {
   activeSocketIo = io;
   registerChaiClubRoutes(app, io, chaiClubHelpers);
   registerNotificationRoutes(app, io, { requireAuth, requireAdmin, recordAudit });
+  registerIppRoutes(app, io, { requireAuth, requireAdmin, recordAudit });
+  registerVisitorRoutes(app, io, { requireAuth, requireAdmin });
   const emitOrdersUpdated = (orderId) => {
     io.emit("orders:updated", { at: Date.now(), ...(orderId ? { orderId } : {}) });
   };
@@ -1487,6 +1496,55 @@ async function startServer() {
       linkedUser.savedLandmark = landmark ? String(landmark).trim() : "";
       io.emit("user:updated", { user: sanitizeUser(linkedUser) });
     }
+    const incomingRefCode = String(req.body?.ippReferralCode || req.body?.referralCode || "").trim().toUpperCase();
+    if (incomingRefCode) {
+      const matchedPartner = attributeOrderToInfluencer(order, incomingRefCode, io);
+      if (!matchedPartner) {
+        const refUser = (store.db.users || []).find(
+          (u) => String(u.referralCode || "").trim().toUpperCase() === incomingRefCode
+        );
+        const orderPhoneClean = String(order.customerPhone || "").replace(/\D/g, "");
+        const refPhoneClean = String(refUser?.phone || "").replace(/\D/g, "");
+        const isSelf =
+          refUser &&
+          ((order.userId && refUser.id === order.userId) ||
+            (orderPhoneClean && refPhoneClean && orderPhoneClean === refPhoneClean));
+        if (refUser && !isSelf) {
+          order.referralSourceType = "user";
+          order.referrerUserId = refUser.id;
+          order.referrerName = refUser.fullName;
+          order.referrerEmail = refUser.email;
+          order.referrerCode = refUser.referralCode;
+          notifyUser(
+            {
+              userId: refUser.id,
+              title: `Referral Order: ${order.orderNumber}`,
+              body: `${order.customerName} ne aapke referral code ${refUser.referralCode} se ₹${order.totalAmount} ka order place kiya hai!`,
+              category: "rewards",
+              eventType: "user_referral_order",
+              route: "/",
+              relatedEntityId: order.id,
+              idempotencyKey: `user_ref_ord:${order.id}`
+            },
+            io
+          );
+        }
+      }
+    }
+    // Also fallback to saved signup referral link if order wasn't tagged with an explicit code
+    if (!order.referrerCode && order.userId) {
+      const signupRec = (store.db.referrals || []).find((r) => r.friendUserId === order.userId);
+      if (signupRec && signupRec.referrerUserId && signupRec.referrerUserId !== order.userId) {
+        const refUser = (store.db.users || []).find((u) => u.id === signupRec.referrerUserId);
+        if (refUser) {
+          order.referralSourceType = "user";
+          order.referrerUserId = refUser.id;
+          order.referrerName = refUser.fullName;
+          order.referrerEmail = refUser.email;
+          order.referrerCode = signupRec.referrerCode || refUser.referralCode;
+        }
+      }
+    }
     store.db.orders.unshift(order);
     if (linkedUser) {
       notifyUser(
@@ -1593,6 +1651,7 @@ async function startServer() {
       `Cancelled ${order.orderNumber} (${order.paymentMethod})${penaltyApplied ? ` \xB7 Penalty -${penaltyApplied} Coins` : ""}`
     );
     adjustOrderOnReversal(order, `Cancelled: ${reason}`, io);
+    reverseOrderFromIpp(order, `Cancelled: ${reason}`, io);
     store.save({ collections: ORDER_HOT_COLLECTIONS });
     emitOrderEvent("order:updated", order, true);
     res.json({ order, penaltyApplied, codBlockedNow, coinsRefunded: refundedOnCancel, user: updatedTargetUser });
@@ -2437,6 +2496,7 @@ async function startServer() {
     order.updatedAt = nowIso;
     if (typedStage === "Delivered") {
       syncOrderToChaiClub(order, io, chaiClubHelpers);
+      syncOrderToIpp(order, io);
     }
     const stageCustomer = resolveUserByOrder(order);
     if (stageCustomer) {
@@ -3099,13 +3159,16 @@ async function startServer() {
       order.refundAmount = Number(req.body.refundAmount || order.totalAmount);
       if (["Processed", "Refunded", "Completed"].includes(order.refundStatus)) {
         adjustOrderOnReversal(order, `Refunded (${order.refundStatus})`, io);
+        reverseOrderFromIpp(order, `Refunded (${order.refundStatus})`, io);
       }
     }
     order.updatedAt = nowIso;
     if (nextStatus === "Delivered") {
       syncOrderToChaiClub(order, io, chaiClubHelpers);
+      syncOrderToIpp(order, io);
     } else if (nextStatus === "Rejected" || nextStatus === "Cancelled") {
       adjustOrderOnReversal(order, `Order ${nextStatus}`, io);
+      reverseOrderFromIpp(order, `Order ${nextStatus}`, io);
     }
     recordAudit(req.authUser, "ORDER_STATUS_CHANGED", order.orderNumber, `Status=${order.status}`);
     store.save({ collections: ORDER_HOT_COLLECTIONS });
