@@ -2931,6 +2931,170 @@ async function startServer() {
       storeSettings: store.db.storeSettings
     });
   });
+
+  // Trust & Business Registrations (Udyam, FSSAI, GST, MSME, etc.) — Admin-managed, shown ONLY on dedicated footer-linked /registrations page
+  const ALLOWED_REG_CATEGORIES = new Set([
+    "Udyam Registration",
+    "FSSAI License",
+    "GST Registration",
+    "MSME Certificate",
+    "Shop & Establishment",
+    "Trademark",
+    "ISO Certification",
+    "Other Legal Document"
+  ]);
+  const sanitizeDocUrl = (raw) => {
+    const val = String(raw || "").trim();
+    if (!val) return "";
+    try {
+      const parsed = new URL(val);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return parsed.toString();
+      }
+      return "";
+    } catch {
+      return "";
+    }
+  };
+  const getNormalizedRegistrations = () => {
+    const raw = Array.isArray(store.db.storeSettings?.trustRegistrations)
+      ? store.db.storeSettings.trustRegistrations
+      : [];
+    return [...raw].sort((a, b) => Number(a.sortOrder || 0) - Number(b.sortOrder || 0));
+  };
+  app.get("/api/registrations", (_req, res) => {
+    const visible = getNormalizedRegistrations().filter((item) => item && item.isVisible !== false);
+    res.json({ registrations: visible });
+  });
+  app.get("/api/admin/registrations", requireAuth, requireAdmin, (_req, res) => {
+    res.json({ registrations: getNormalizedRegistrations() });
+  });
+  app.post("/api/admin/registrations", requireAuth, requireAdmin, (req, res) => {
+    const title = String(req.body?.title || "").trim().slice(0, 120);
+    if (!title) {
+      res.status(400).json({ error: "Registration / certificate title is required." });
+      return;
+    }
+    const categoryRaw = String(req.body?.category || "Udyam Registration").trim();
+    const category = ALLOWED_REG_CATEGORIES.has(categoryRaw) ? categoryRaw : "Other Legal Document";
+    const registrationNumber = String(req.body?.registrationNumber || "").trim().slice(0, 80);
+    const issuingAuthority = String(req.body?.issuingAuthority || "").trim().slice(0, 120);
+    const issuedDate = String(req.body?.issuedDate || "").trim().slice(0, 40);
+    const validUntil = String(req.body?.validUntil || "").trim().slice(0, 40);
+    const description = String(req.body?.description || "").trim().slice(0, 500);
+    const rawDocUrl = String(req.body?.documentUrl || "").trim();
+    const documentUrl = sanitizeDocUrl(rawDocUrl);
+    if (rawDocUrl && !documentUrl) {
+      res.status(400).json({ error: "Certificate link must start with https:// or http://" });
+      return;
+    }
+    if (!Array.isArray(store.db.storeSettings.trustRegistrations)) {
+      store.db.storeSettings.trustRegistrations = [];
+    }
+    const entry = {
+      id: `reg_${crypto.randomUUID().slice(0, 8)}`,
+      title,
+      category,
+      registrationNumber,
+      issuingAuthority,
+      issuedDate,
+      validUntil,
+      description,
+      documentUrl,
+      isVerified: req.body?.isVerified !== false,
+      isVisible: req.body?.isVisible !== false,
+      sortOrder: Number.isFinite(Number(req.body?.sortOrder))
+        ? Number(req.body.sortOrder)
+        : store.db.storeSettings.trustRegistrations.length + 1,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+    store.db.storeSettings.trustRegistrations.push(entry);
+    recordAudit(req.authUser, "REGISTRATION_ADDED", title, `${category}${registrationNumber ? ` · ${registrationNumber}` : ""}`);
+    store.save();
+    io.emit("store:updated", { storeSettings: store.db.storeSettings });
+    res.status(201).json({
+      registration: entry,
+      registrations: getNormalizedRegistrations()
+    });
+  });
+  app.patch("/api/admin/registrations/:id", requireAuth, requireAdmin, (req, res) => {
+    const list = Array.isArray(store.db.storeSettings.trustRegistrations)
+      ? store.db.storeSettings.trustRegistrations
+      : [];
+    const target = list.find((item) => item.id === req.params.id);
+    if (!target) {
+      res.status(404).json({ error: "Registration record not found." });
+      return;
+    }
+    if (typeof req.body?.title === "string") {
+      const t = req.body.title.trim().slice(0, 120);
+      if (!t) {
+        res.status(400).json({ error: "Title cannot be empty." });
+        return;
+      }
+      target.title = t;
+    }
+    if (typeof req.body?.category === "string") {
+      const c = req.body.category.trim();
+      target.category = ALLOWED_REG_CATEGORIES.has(c) ? c : "Other Legal Document";
+    }
+    if (typeof req.body?.registrationNumber === "string") {
+      target.registrationNumber = req.body.registrationNumber.trim().slice(0, 80);
+    }
+    if (typeof req.body?.issuingAuthority === "string") {
+      target.issuingAuthority = req.body.issuingAuthority.trim().slice(0, 120);
+    }
+    if (typeof req.body?.issuedDate === "string") {
+      target.issuedDate = req.body.issuedDate.trim().slice(0, 40);
+    }
+    if (typeof req.body?.validUntil === "string") {
+      target.validUntil = req.body.validUntil.trim().slice(0, 40);
+    }
+    if (typeof req.body?.description === "string") {
+      target.description = req.body.description.trim().slice(0, 500);
+    }
+    if (typeof req.body?.documentUrl === "string") {
+      const rawUrl = req.body.documentUrl.trim();
+      const safe = sanitizeDocUrl(rawUrl);
+      if (rawUrl && !safe) {
+        res.status(400).json({ error: "Certificate link must start with https:// or http://" });
+        return;
+      }
+      target.documentUrl = safe;
+    }
+    if (typeof req.body?.isVerified === "boolean") target.isVerified = req.body.isVerified;
+    if (typeof req.body?.isVisible === "boolean") target.isVisible = req.body.isVisible;
+    if (Number.isFinite(Number(req.body?.sortOrder))) target.sortOrder = Number(req.body.sortOrder);
+    target.updatedAt = new Date().toISOString();
+    recordAudit(req.authUser, "REGISTRATION_UPDATED", target.title, target.category);
+    store.save();
+    io.emit("store:updated", { storeSettings: store.db.storeSettings });
+    res.json({
+      registration: target,
+      registrations: getNormalizedRegistrations()
+    });
+  });
+  app.delete("/api/admin/registrations/:id", requireAuth, requireAdmin, (req, res) => {
+    const list = Array.isArray(store.db.storeSettings.trustRegistrations)
+      ? store.db.storeSettings.trustRegistrations
+      : [];
+    const idx = list.findIndex((item) => item.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: "Registration record not found." });
+      return;
+    }
+    const [removed] = list.splice(idx, 1);
+    store.db.storeSettings.trustRegistrations = list;
+    recordAudit(req.authUser, "REGISTRATION_DELETED", removed?.title || req.params.id, removed?.category || "");
+    store.save();
+    io.emit("store:updated", { storeSettings: store.db.storeSettings });
+    res.json({
+      deletedId: req.params.id,
+      registrations: getNormalizedRegistrations()
+    });
+  });
+
   app.patch("/api/admin/store-settings", requireAuth, requireAdmin, (req, res) => {
     const s = store.db.storeSettings;
     if (typeof req.body?.isKitchenOpen === "boolean") s.isKitchenOpen = req.body.isKitchenOpen;
