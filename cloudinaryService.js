@@ -1,0 +1,162 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+const DEFAULT_FOLDER = "chuskify";
+const MAX_BASE64_BYTES = 6_000_000;
+const DATA_IMAGE_REGEX = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
+
+export function getCloudinaryConfig() {
+  const cloudName = String(process.env.CLOUDINARY_CLOUD_NAME || "").trim();
+  const apiKey = String(process.env.CLOUDINARY_API_KEY || "").trim();
+  const apiSecret = String(process.env.CLOUDINARY_API_SECRET || "").trim();
+  const folder = String(process.env.CLOUDINARY_FOLDER || DEFAULT_FOLDER)
+    .trim()
+    .replace(/[^a-zA-Z0-9/_-]/g, "") || DEFAULT_FOLDER;
+  return {
+    cloudName,
+    apiKey,
+    apiSecret,
+    folder,
+    configured: Boolean(cloudName && apiKey && apiSecret)
+  };
+}
+
+export function isCloudinaryConfigured() {
+  return getCloudinaryConfig().configured;
+}
+
+function buildCloudinarySignature(params, apiSecret) {
+  const sorted = Object.keys(params)
+    .filter((k) => params[k] !== undefined && params[k] !== null && String(params[k]) !== "")
+    .sort()
+    .map((k) => `${k}=${params[k]}`)
+    .join("&");
+  return crypto.createHash("sha1").update(`${sorted}${apiSecret}`).digest("hex");
+}
+
+function sanitizeFolderName(folderInput, fallbackFolder) {
+  const cleaned = String(folderInput || fallbackFolder)
+    .trim()
+    .replace(/\.\./g, "")
+    .replace(/[^a-zA-Z0-9/_-]/g, "")
+    .replace(/^\/+|\/+$/g, "");
+  return cleaned || fallbackFolder;
+}
+
+function sanitizePublicId(publicId) {
+  if (!publicId) return undefined;
+  const cleaned = String(publicId)
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, "_")
+    .slice(0, 80);
+  return cleaned || undefined;
+}
+
+/**
+ * Signed server-side upload to Cloudinary REST API (no extra SDK dependency, works on Render Free & Paid).
+ */
+export async function uploadImageToCloudinary(fileDataUrlOrUrl, opts = {}) {
+  const cfg = getCloudinaryConfig();
+  if (!cfg.configured) {
+    const err = new Error(
+      "Cloudinary is not configured. Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET in backend environment variables."
+    );
+    err.code = "CLOUDINARY_NOT_CONFIGURED";
+    throw err;
+  }
+
+  const raw = String(fileDataUrlOrUrl || "").trim();
+  const isDataUrl = DATA_IMAGE_REGEX.test(raw);
+  const isHttpsUrl = /^https?:\/\//i.test(raw);
+  if (!isDataUrl && !isHttpsUrl) {
+    const err = new Error("Only valid base64 PNG/JPEG/WEBP/GIF images or http/https image URLs can be uploaded.");
+    err.code = "INVALID_IMAGE";
+    throw err;
+  }
+  if (isDataUrl && raw.length > MAX_BASE64_BYTES) {
+    const err = new Error("Image file is too large (max ~4.5 MB).");
+    err.code = "IMAGE_TOO_LARGE";
+    throw err;
+  }
+
+  const timestamp = Math.floor(Date.now() / 1000);
+  const folder = sanitizeFolderName(opts.folder, cfg.folder);
+  const publicId = sanitizePublicId(opts.publicId);
+
+  const signParams = { folder, timestamp };
+  if (publicId) {
+    signParams.public_id = publicId;
+    signParams.overwrite = "true";
+  }
+  const signature = buildCloudinarySignature(signParams, cfg.apiSecret);
+
+  const form = new FormData();
+  form.append("file", raw);
+  form.append("api_key", cfg.apiKey);
+  form.append("timestamp", String(timestamp));
+  form.append("folder", folder);
+  if (publicId) {
+    form.append("public_id", publicId);
+    form.append("overwrite", "true");
+  }
+  form.append("signature", signature);
+
+  const endpoint = `https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/image/upload`;
+  const resp = await fetch(endpoint, {
+    method: "POST",
+    body: form,
+    signal: AbortSignal.timeout(20000)
+  });
+
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || !data?.secure_url) {
+    const err = new Error(data?.error?.message || `Cloudinary upload failed (${resp.status}).`);
+    err.code = "CLOUDINARY_UPLOAD_FAILED";
+    throw err;
+  }
+
+  return {
+    url: data.secure_url,
+    publicId: data.public_id || "",
+    width: data.width || null,
+    height: data.height || null,
+    format: data.format || "",
+    provider: "cloudinary"
+  };
+}
+
+/**
+ * Safely uploads a local image inside this workspace to Cloudinary.
+ */
+export async function uploadLocalFileToCloudinary(relativeFilePath, opts = {}) {
+  const baseDir = path.resolve(process.cwd());
+  const resolved = path.resolve(baseDir, String(relativeFilePath || ""));
+  if (!resolved.startsWith(baseDir + path.sep) || !fs.existsSync(resolved)) {
+    throw new Error("Local image file not found.");
+  }
+  const ext = path.extname(resolved).toLowerCase().replace(".", "");
+  const mime = ext === "jpg" || ext === "jpeg" ? "image/jpeg" : ext === "webp" ? "image/webp" : ext === "gif" ? "image/gif" : "image/png";
+  const b64 = fs.readFileSync(resolved).toString("base64");
+  return uploadImageToCloudinary(`data:${mime};base64,${b64}`, opts);
+}
+
+/**
+ * Helper for existing routes: if input is a base64 data URL and Cloudinary is configured,
+ * upload it and return the secure Cloudinary CDN URL; otherwise keep the original safe value.
+ */
+export async function maybeUploadDataUrlToCloudinary(value, opts = {}) {
+  const raw = String(value || "").trim();
+  if (!DATA_IMAGE_REGEX.test(raw) || !isCloudinaryConfigured()) {
+    return raw;
+  }
+  try {
+    const result = await uploadImageToCloudinary(raw, opts);
+    return result.url;
+  } catch (err) {
+    console.warn(`[Cloudinary] Fallback keeping inline image: ${err?.message || err}`);
+    return raw;
+  }
+}
+
+export { buildCloudinarySignature };
