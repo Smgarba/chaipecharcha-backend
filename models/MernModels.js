@@ -19,7 +19,7 @@ function buildEntityModel(modelName, collectionName, primaryKey = "id", extraInd
   return mongoose.model(modelName, schema);
 }
 const SystemConfigModel = buildEntityModel("SystemConfig", "systemconfigs", "key");
-const UserModel = buildEntityModel("User", "users", "id", ["username", "email", "phone", "role"]);
+const UserModel = buildEntityModel("User", "users", "id", ["username", "email", "contactEmail", "phone", "role"]);
 const MenuItemModel = buildEntityModel("MenuItem", "menuitems", "id", ["sku", "category"]);
 const OrderModel = buildEntityModel("Order", "orders", "id", ["orderNumber", "status", "customerPhone", "deliveryPartnerId"]);
 const CouponModel = buildEntityModel("Coupon", "coupons", "id", ["code"]);
