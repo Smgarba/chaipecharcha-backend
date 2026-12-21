@@ -3,7 +3,7 @@ import { isAdminRole, store } from "./store.js";
 import { notifyAdmins, notifyUser } from "./notificationService.js";
 
 const DEFAULT_IPP_SETTINGS = {
-  programName: "Chai Pe Charcha Influencer Partnership Program (IPP)",
+  programName: "Chuskify Influencer Partnership Program (IPP)",
   partnershipMonths: 24,
   performanceDays: 90,
   targetOrders: 300,
@@ -27,19 +27,19 @@ const DEFAULT_MARKETING_ASSETS = [
     description: "Official Instagram Feed & Story poster (3:4) — ready to upload with your referral code.",
     imageUrl: "/assets/ipp/ipp_marketing_poster.jpg",
     aspect: "3:4",
-    caption: "Raat ke 12 baje Indore mein garam kulhad chai + butter bun maska chahiye? Order karo Chai Pe Charcha se (10 PM – 4 AM)! Use my code {{REF_CODE}} → {{REF_LINK}}",
-    hashtags: "#ChaiPeCharcha #IndoreNightlife #IndoriChai #KulhadChai #LateNightIndore #VijayNagar #Bhawarkuan #ITN",
+    caption: "Raat ke 12 baje Indore mein garam kulhad chai + butter bun maska chahiye? Order karo Chuskify se (10 PM – 4 AM)! Use my code {{REF_CODE}} → {{REF_LINK}}",
+    hashtags: "#Chuskify #IndoreNightlife #IndoriChai #KulhadChai #LateNightIndore #VijayNagar #Bhawarkuan #ITN",
     createdAt: new Date().toISOString()
   },
   {
     id: "mk_mascot_couple",
     type: "mascot",
-    title: "Official Chai Pe Charcha Couple Mascot",
+    title: "Official Chuskify Couple Mascot",
     description: "High-res editorial creator duo illustration for reels, YouTube thumbnails & collab banners.",
     imageUrl: "/assets/ipp/ipp_mascot_couple.jpg",
     aspect: "4:3",
-    caption: "Sirf Charcha Nahi, Ab Kuch Karna Hai! Chai Pe Charcha ke saath late-night vibe & rewards. Order now: {{REF_LINK}}",
-    hashtags: "#ChaiPeCharcha #IndoriTeaNight #IndoreCreators #ChaiLovers #StartupsIndore",
+    caption: "Sirf Charcha Nahi, Ab Kuch Karna Hai! Chuskify ke saath late-night vibe & rewards. Order now: {{REF_LINK}}",
+    hashtags: "#Chuskify #Chuskify #IndoreCreators #ChaiLovers #StartupsIndore",
     createdAt: new Date().toISOString()
   },
   {
@@ -51,7 +51,7 @@ const DEFAULT_MARKETING_ASSETS = [
     aspect: "9:16",
     caption: "POV: 2 AM coding/study break aur garam adrak kulhad chai doorstep par! Link in bio ya code use karo {{REF_CODE}} ☕🔥",
     hashtags: "#IndoreReels #ChaiReels #LateNightCravings #Bhawarkuan #Sarafa #KulhadChaiIndore",
-    script: "HOOK (0-3s): 'Raat ke 2 baje Indore mein chai dhoondhna band karo!' | BODY (3-12s): 'Chai Pe Charcha deliver karta hai garam kulhad chai, bun maska aur poha 10 PM se 4 AM tak!' | CTA (12-15s): 'Link bio mein hai ya code {{REF_CODE}} use karke order karo!'",
+    script: "HOOK (0-3s): 'Raat ke 2 baje Indore mein chai dhoondhna band karo!' | BODY (3-12s): 'Chuskify deliver karta hai garam kulhad chai, bun maska aur poha 10 PM se 4 AM tak!' | CTA (12-15s): 'Link bio mein hai ya code {{REF_CODE}} use karke order karo!'",
     createdAt: new Date().toISOString()
   },
   {
@@ -60,8 +60,8 @@ const DEFAULT_MARKETING_ASSETS = [
     title: "Bhawarkuan Hostel / Exam Night Reel Script",
     description: "Ready 20-second Hinglish voiceover script targeting students & late-night coders.",
     caption: "Exam night ho ya project deadline — chai ki garmee kabhi kam nahi hoti! Use {{REF_CODE}} on {{REF_LINK}}",
-    hashtags: "#IndoreStudents #Bhawarkuan #ExamNight #ChaiPeCharcha #IndoreFoodie",
-    script: "VOICEOVER: 'Exam ke beech 1 AM wali chai miss kar rahe ho? Hostel se bahar jaane ki zaroorat nahi! Chai Pe Charcha se kulhad masala chai aur maggi seedha room par mangwao. Delivery 10 PM se 4 AM tak. Code lagao {{REF_CODE}}!'",
+    hashtags: "#IndoreStudents #Bhawarkuan #ExamNight #Chuskify #IndoreFoodie",
+    script: "VOICEOVER: 'Exam ke beech 1 AM wali chai miss kar rahe ho? Hostel se bahar jaane ki zaroorat nahi! Chuskify se kulhad masala chai aur maggi seedha room par mangwao. Delivery 10 PM se 4 AM tak. Code lagao {{REF_CODE}}!'",
     createdAt: new Date().toISOString()
   },
   {
@@ -70,7 +70,7 @@ const DEFAULT_MARKETING_ASSETS = [
     title: "Brand Colors, Fonts & Honest Promotion Rules",
     description: "Official hex palette (#92400E Amber, #1C1917 Espresso, #FAF7F2 Cream), fonts (Fraunces + Plus Jakarta Sans), and disclosure rules.",
     caption: "Always disclose promotional partnerships honestly (#Ad / #Partner). Never make fake earning or unauthorized discount claims. Use only your approved referral link & code.",
-    hashtags: "#ChaiPeCharchaPartner #PaidPartnership",
+    hashtags: "#ChuskifyPartner #PaidPartnership",
     createdAt: new Date().toISOString()
   }
 ];
@@ -605,7 +605,7 @@ function registerIppRoutes(app, io, { requireAuth, requireAdmin, recordAudit }) 
           {
             userId: linkedUser.id,
             title: "IPP Application Received! ☕",
-            body: `Thank you ${fullName}! Aapki Chai Pe Charcha Influencer Partnership application submit ho gayi hai. Admin review jald complete hoga.`,
+            body: `Thank you ${fullName}! Aapki Chuskify Influencer Partnership application submit ho gayi hai. Admin review jald complete hoga.`,
             category: "rewards",
             eventType: "ipp_app_received",
             route: "/ipp/dashboard",
@@ -1082,7 +1082,7 @@ function registerIppRoutes(app, io, { requireAuth, requireAdmin, recordAudit }) 
             {
               userId: partner.userId,
               title: `Payout Processed: ₹${payout.amount} 💸`,
-              body: `Ref: ${payout.transactionRef} · Date: ${payout.paymentDate}. Thank you for partnering with Chai Pe Charcha!`,
+              body: `Ref: ${payout.transactionRef} · Date: ${payout.paymentDate}. Thank you for partnering with Chuskify!`,
               category: "payments",
               eventType: "ipp_payout_paid",
               priority: "high",
