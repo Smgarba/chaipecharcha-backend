@@ -230,7 +230,17 @@ function verifyPassword(password, storedHash, salt) {
   return crypto.timingSafeEqual(derived, storedBuf);
 }
 function sanitizeUser(user) {
-  const { passwordHash: _ph, salt: _s, whatsappVerifyCode: _wc, ...publicUser } = user;
+  const {
+    passwordHash: _ph,
+    salt: _s,
+    whatsappVerifyCode: _wc,
+    emailOtpHash: _eoh,
+    emailOtpSalt: _eos,
+    emailOtpExpiresAt: _eoe,
+    emailOtpAttempts: _eoa,
+    emailOtpLastSentAt: _eol,
+    ...publicUser
+  } = user;
   return publicUser;
 }
 function computeLuhnCheckDigit(partial15) {
@@ -297,14 +307,14 @@ function createInitialSeed() {
       id: "usr_admin_1",
       fullName: "Aarav Joshi",
       username: "admin",
-      email: "admin@chaipecharcha.in",
-      contactEmail: "ops@chaipecharcha.in",
+      email: "admin@chuskify.in",
+      contactEmail: "ops@chuskify.in",
       phone: "9826000001",
       role: "admin",
       country: "India",
       preferredLanguage: "Hindi / English",
       location: "Vijay Nagar, Indore",
-      bio: "Operations Lead at Chai Pe Charcha \u2014 Powered by ITN. Overseeing kitchen dispatch, partner fleet, and community governance.",
+      bio: "Operations Lead at Chuskify. Overseeing kitchen dispatch, partner fleet, and community governance.",
       education: "MBA Operations, Devi Ahilya Vishwavidyalaya",
       professionalBackground: "Hospitality & Supply Chain Ops",
       skills: ["Operations", "Supply Chain", "Finance", "Community Governance"],
@@ -320,7 +330,7 @@ function createInitialSeed() {
       freeChaiCredits: 2,
       walletDiscount: 0,
       walletCoins: 120,
-      walletUpiId: "admin.wallet@chaipecharcha.in",
+      walletUpiId: "admin.wallet@chuskify.in",
       walletHistory: [
         { id: "wl_0", amount: 120, reason: "ITN Ops Opening Bonus", at: minutesAgoIso(2e4) }
       ],
@@ -339,7 +349,7 @@ function createInitialSeed() {
       id: "usr_chef_1",
       fullName: "Mahesh Kaka",
       username: "maheshchef",
-      email: "maheshchef@chaipecharcha.in",
+      email: "maheshchef@chuskify.in",
       phone: "9826000002",
       role: "kitchen_manager",
       country: "India",
@@ -361,7 +371,7 @@ function createInitialSeed() {
       freeChaiCredits: 0,
       walletDiscount: 0,
       walletCoins: 40,
-      walletUpiId: "maheshchef.wallet@chaipecharcha.in",
+      walletUpiId: "maheshchef.wallet@chuskify.in",
       walletHistory: [],
       createdAt: minutesAgoIso(35e3),
       ...chefCreds
@@ -370,7 +380,7 @@ function createInitialSeed() {
       id: "usr_agent_1",
       fullName: "Priya Tiwari",
       username: "priya.agent",
-      email: "priya.agent@chaipecharcha.in",
+      email: "priya.agent@chuskify.in",
       phone: "9826000009",
       role: "support_agent",
       country: "India",
@@ -392,7 +402,7 @@ function createInitialSeed() {
       freeChaiCredits: 0,
       walletDiscount: 0,
       walletCoins: 20,
-      walletUpiId: "priya.agent.wallet@chaipecharcha.in",
+      walletUpiId: "priya.agent.wallet@chuskify.in",
       walletHistory: [],
       createdAt: minutesAgoIso(15e3),
       ...agentCreds
@@ -423,7 +433,7 @@ function createInitialSeed() {
       freeChaiCredits: 1,
       walletDiscount: 40,
       walletCoins: 65,
-      walletUpiId: "rahul.wallet@chaipecharcha.in",
+      walletUpiId: "rahul.wallet@chuskify.in",
       walletHistory: [
         { id: "wl_1", amount: 40, reason: "2 Friends Referral Reward (2 Free Chais)", at: minutesAgoIso(2e3) },
         { id: "wl_2", amount: 25, reason: "Cashback Bonus", at: minutesAgoIso(500) }
@@ -435,7 +445,7 @@ function createInitialSeed() {
       id: "usr_ananya_1",
       fullName: "Ananya Verma",
       username: "ananya",
-      email: "ananya@chaipecharcha.in",
+      email: "ananya@chuskify.in",
       phone: "9826022334",
       role: "customer",
       country: "India",
@@ -457,7 +467,7 @@ function createInitialSeed() {
       freeChaiCredits: 0,
       walletDiscount: 10,
       walletCoins: 10,
-      walletUpiId: "ananya.wallet@chaipecharcha.in",
+      walletUpiId: "ananya.wallet@chuskify.in",
       walletHistory: [
         { id: "wl_3", amount: 10, reason: "Referral Welcome Coin Bonus", at: minutesAgoIso(2e3) }
       ],
@@ -468,7 +478,7 @@ function createInitialSeed() {
       id: "usr_vikram_1",
       fullName: "Vikram Patidar",
       username: "vikram",
-      email: "vikram@chaipecharcha.in",
+      email: "vikram@chuskify.in",
       phone: "9826033445",
       role: "customer",
       country: "India",
@@ -490,7 +500,7 @@ function createInitialSeed() {
       freeChaiCredits: 0,
       walletDiscount: 0,
       walletCoins: 30,
-      walletUpiId: "vikram.wallet@chaipecharcha.in",
+      walletUpiId: "vikram.wallet@chuskify.in",
       walletHistory: [
         { id: "wl_4", amount: 30, reason: "Community Pitch Bonus", at: minutesAgoIso(1200) }
       ],
@@ -549,7 +559,7 @@ function createInitialSeed() {
       category: "Bollywood",
       synthNotes: [392, 440, 493.88, 587.33, 493.88, 440],
       durationSec: 45,
-      uploadedBy: "admin@chaipecharcha.in",
+      uploadedBy: "admin@chuskify.in",
       createdAt: minutesAgoIso(1e4)
     },
     {
@@ -559,7 +569,7 @@ function createInitialSeed() {
       category: "Bollywood",
       synthNotes: [329.63, 392, 440, 523.25, 493.88, 392],
       durationSec: 45,
-      uploadedBy: "admin@chaipecharcha.in",
+      uploadedBy: "admin@chuskify.in",
       createdAt: minutesAgoIso(9e3)
     },
     {
@@ -569,7 +579,7 @@ function createInitialSeed() {
       category: "Hollywood",
       synthNotes: [261.63, 329.63, 392, 523.25, 440, 349.23],
       durationSec: 45,
-      uploadedBy: "admin@chaipecharcha.in",
+      uploadedBy: "admin@chuskify.in",
       createdAt: minutesAgoIso(8e3)
     },
     {
@@ -579,7 +589,7 @@ function createInitialSeed() {
       category: "Hollywood",
       synthNotes: [659.25, 659.25, 659.25, 659.25, 783.99, 523.25, 587.33, 659.25],
       durationSec: 45,
-      uploadedBy: "admin@chaipecharcha.in",
+      uploadedBy: "admin@chuskify.in",
       createdAt: minutesAgoIso(7e3)
     }
   ];
@@ -925,7 +935,7 @@ function createInitialSeed() {
       orderNumber: "ITN-2040",
       userId: "usr_ananya_1",
       customerName: "Ananya Verma",
-      customerEmail: "ananya@chaipecharcha.in",
+      customerEmail: "ananya@chuskify.in",
       customerPhone: "9826022334",
       area: "Vijay Nagar",
       address: "Flat 402, Brilliant Sapphire Residency, Scheme 54",
@@ -977,7 +987,7 @@ function createInitialSeed() {
       orderNumber: "ITN-2039",
       userId: "usr_vikram_1",
       customerName: "Vikram Patidar",
-      customerEmail: "vikram@chaipecharcha.in",
+      customerEmail: "vikram@chuskify.in",
       customerPhone: "9826033445",
       area: "Palasia",
       address: "301, Saket Studio Workspace, Old Palasia",
@@ -1145,7 +1155,7 @@ function createInitialSeed() {
       minSubtotal: 150,
       maxDiscount: 25,
       applicableSkus: [],
-      termsAndConditions: "Credits 25 Wallet Coins directly into your @chaipecharcha.in Wallet upon order checkout.",
+      termsAndConditions: "Credits 25 Wallet Coins directly into your @chuskify.in Wallet upon order checkout.",
       oneTimePerUser: false,
       usedByUserIds: [],
       active: true,
@@ -1201,10 +1211,10 @@ function createInitialSeed() {
       panX: 0,
       panY: 0,
       authorName: "Mahesh Kaka",
-      authorHandle: "maheshchef@chaipecharcha.in",
+      authorHandle: "maheshchef@chuskify.in",
       likes: [
         { userId: "usr_rahul_1", userName: "Rahul Sharma", userEmail: "rahul@chaipecharcha.in", at: minutesAgoIso(40) },
-        { userId: "usr_ananya_1", userName: "Ananya Verma", userEmail: "ananya@chaipecharcha.in", at: minutesAgoIso(22) }
+        { userId: "usr_ananya_1", userName: "Ananya Verma", userEmail: "ananya@chuskify.in", at: minutesAgoIso(22) }
       ],
       createdAt: minutesAgoIso(95)
     },
@@ -1224,16 +1234,16 @@ function createInitialSeed() {
       panX: 0,
       panY: 0,
       authorName: "Aarav Joshi",
-      authorHandle: "admin@chaipecharcha.in",
+      authorHandle: "admin@chuskify.in",
       likes: [
-        { userId: "usr_vikram_1", userName: "Vikram Patidar", userEmail: "vikram@chaipecharcha.in", at: minutesAgoIso(12) }
+        { userId: "usr_vikram_1", userName: "Vikram Patidar", userEmail: "vikram@chuskify.in", at: minutesAgoIso(12) }
       ],
       createdAt: minutesAgoIso(150)
     },
     {
       id: "st_3",
       title: "Idea Arena Pitch Night",
-      caption: "Got a startup, EdTech, or agritech idea? Share it in Chai Pe Charcha & find your co-builder.",
+      caption: "Got a startup, EdTech, or agritech idea? Share it in Chuskify & find your co-builder.",
       overlayText: "Sirf Charcha Nahi!",
       mediaType: "illustration",
       visualTheme: "charcha",
@@ -1246,7 +1256,7 @@ function createInitialSeed() {
       panX: 0,
       panY: 0,
       authorName: "Ananya Verma",
-      authorHandle: "ananya@chaipecharcha.in",
+      authorHandle: "ananya@chuskify.in",
       likes: [],
       createdAt: minutesAgoIso(240)
     }
@@ -1313,7 +1323,7 @@ function createInitialSeed() {
         {
           id: "c_1",
           authorName: "Vikram Patidar",
-          authorHandle: "vikram@chaipecharcha.in",
+          authorHandle: "vikram@chuskify.in",
           text: "Count me in for offline caching + lightweight audio player architecture!",
           at: minutesAgoIso(65)
         }
@@ -1325,7 +1335,7 @@ function createInitialSeed() {
       id: "post_2",
       authorId: "usr_ananya_1",
       authorName: "Ananya Verma",
-      authorHandle: "ananya@chaipecharcha.in",
+      authorHandle: "ananya@chuskify.in",
       category: "Environmental Projects",
       title: "Zero-plastic Kulhad Return & Bio-Compost Loop for Indore Night Stalls",
       body: "Every night thousands of clay kulhads end up crushed in regular bins. What if riders collect rinsed clay pieces for local nursery pots & vermicompost?",
@@ -1361,7 +1371,7 @@ function createInitialSeed() {
         {
           id: "rev_1",
           reviewerName: "Vikram Patidar",
-          reviewerHandle: "vikram@chaipecharcha.in",
+          reviewerHandle: "vikram@chuskify.in",
           feasibilityScore: 9,
           clarityScore: 9,
           impactScore: 10,
@@ -1373,7 +1383,7 @@ function createInitialSeed() {
         {
           id: "ic_1",
           authorName: "Ananya Verma",
-          authorHandle: "ananya@chaipecharcha.in",
+          authorHandle: "ananya@chuskify.in",
           text: "I can craft the flashcard visual language and onboarding flow.",
           at: minutesAgoIso(380)
         }
@@ -1385,7 +1395,7 @@ function createInitialSeed() {
       id: "idea_2",
       authorId: "usr_vikram_1",
       authorName: "Vikram Patidar",
-      authorHandle: "vikram@chaipecharcha.in",
+      authorHandle: "vikram@chuskify.in",
       title: "MandiPulse \u2014 Malwa Cold-Storage Alert Network",
       shortDescription: "WhatsApp & voice-first cold storage slot booking with real-time Malwa mandi rate alerts for onion and potato farmers.",
       detailedDescription: "Small farmers near Indore & Dewas lose 18% of produce waiting for middlemen quotes.",
@@ -1437,7 +1447,7 @@ function createInitialSeed() {
           stepNumber: 2,
           authorId: "usr_ananya_1",
           authorName: "Ananya Verma",
-          authorHandle: "ananya@chaipecharcha.in",
+          authorHandle: "ananya@chuskify.in",
           text: "Designed high-contrast offline flashcard & waveform audio player screens tailored for low-end Android screens.",
           helpfulUserIds: ["usr_rahul_1"],
           createdAt: minutesAgoIso(520)
@@ -1447,7 +1457,7 @@ function createInitialSeed() {
           stepNumber: 3,
           authorId: "usr_vikram_1",
           authorName: "Vikram Patidar",
-          authorHandle: "vikram@chaipecharcha.in",
+          authorHandle: "vikram@chuskify.in",
           text: "Built IndexedDB offline pack compression prototype cutting audio bundle size by 58% over 2G hostel Wi-Fi.",
           helpfulUserIds: ["usr_rahul_1", "usr_ananya_1"],
           createdAt: minutesAgoIso(310)
@@ -1471,7 +1481,7 @@ function createInitialSeed() {
         {
           userId: "usr_ananya_1",
           name: "Ananya Verma",
-          handle: "ananya@chaipecharcha.in",
+          handle: "ananya@chuskify.in",
           roleTitle: "Product Design Lead",
           department: "Creative & Design",
           skills: ["UI/UX Design", "Brand Identity"],
@@ -1481,7 +1491,7 @@ function createInitialSeed() {
         {
           userId: "usr_vikram_1",
           name: "Vikram Patidar",
-          handle: "vikram@chaipecharcha.in",
+          handle: "vikram@chuskify.in",
           roleTitle: "Platform Architect",
           department: "Technology & Software",
           skills: ["TypeScript", "React", "API Architecture"],
@@ -1503,7 +1513,7 @@ function createInitialSeed() {
           id: "tsk_2",
           title: "Design offline audio card player UI",
           department: "Creative & Design",
-          assigneeHandle: "ananya@chaipecharcha.in",
+          assigneeHandle: "ananya@chuskify.in",
           status: "In Progress",
           dueDate: "2026-12-24"
         },
@@ -1511,7 +1521,7 @@ function createInitialSeed() {
           id: "tsk_3",
           title: "Implement IndexedDB audio pack caching",
           department: "Technology & Software",
-          assigneeHandle: "vikram@chaipecharcha.in",
+          assigneeHandle: "vikram@chuskify.in",
           status: "Open",
           dueDate: "2026-12-28"
         }
@@ -1524,7 +1534,7 @@ function createInitialSeed() {
         {
           id: "pd_1",
           authorName: "Vikram Patidar",
-          authorHandle: "vikram@chaipecharcha.in",
+          authorHandle: "vikram@chuskify.in",
           text: "Before we ship Alpha, let us finalize our Background IP and Revenue Split in the Agreement Builder.",
           at: minutesAgoIso(120)
         }
@@ -1556,7 +1566,7 @@ function createInitialSeed() {
           approvedAt: minutesAgoIso(100)
         },
         {
-          memberHandle: "ananya@chaipecharcha.in",
+          memberHandle: "ananya@chuskify.in",
           memberName: "Ananya Verma",
           role: "Product Design Lead",
           revenueSharePct: 25,
@@ -1566,7 +1576,7 @@ function createInitialSeed() {
           approvedAt: minutesAgoIso(90)
         },
         {
-          memberHandle: "vikram@chaipecharcha.in",
+          memberHandle: "vikram@chuskify.in",
           memberName: "Vikram Patidar",
           role: "Platform Architect",
           revenueSharePct: 35,
@@ -1596,13 +1606,13 @@ function createInitialSeed() {
       reward: "\u20B950,000 Micro-Grant + 6 Months Cloud Kitchen Mentorship",
       deadline: "2027-01-31",
       description: "Propose practical, field-tested solutions for safer night commuting, zero-waste food packaging, or student study hubs in Indore.",
-      createdByHandle: "admin@chaipecharcha.in",
+      createdByHandle: "admin@chuskify.in",
       status: "Active",
       participantHandles: ["rahul@chaipecharcha.in", "ananya@chaipecharcha.in"],
       submissions: [
         {
           id: "sub_1",
-          authorHandle: "ananya@chaipecharcha.in",
+          authorHandle: "ananya@chuskify.in",
           title: "Kulhad-to-Planter Circular Collection Box",
           summary: "Drop-off crates at 15 Indore tapris turning broken kulhads into nursery planters.",
           at: minutesAgoIso(500)
@@ -1613,7 +1623,7 @@ function createInitialSeed() {
   const messages = [
     {
       id: "dm_1",
-      fromHandle: "ananya@chaipecharcha.in",
+      fromHandle: "ananya@chuskify.in",
       fromName: "Ananya Verma",
       toHandle: "rahul@chaipecharcha.in",
       projectId: "proj_1",
@@ -1668,7 +1678,7 @@ function createInitialSeed() {
       id: "act_2",
       userId: "usr_ananya_1",
       actorName: "Ananya Verma",
-      actorHandle: "ananya@chaipecharcha.in",
+      actorHandle: "ananya@chuskify.in",
       area: "charcha",
       action: "CHALLENGE_SUBMISSION",
       summary: "Submitted Kulhad-to-Planter Circular Collection Box",
@@ -1687,7 +1697,7 @@ function createInitialSeed() {
       deliveryFee: 20,
       freeDeliveryAbove: 299,
       upiVpa: process.env.ADMIN_UPI_VPA || "indori.teanight@upi",
-      upiPayeeName: process.env.ADMIN_UPI_PAYEE_NAME || "Chai Pe Charcha ITN",
+      upiPayeeName: process.env.ADMIN_UPI_PAYEE_NAME || "chuskify",
       serviceAreas: ["Vijay Nagar", "Bhawarkuan", "Sarafa", "Palasia", "LIG", "Geeta Bhawan"],
       slots: ["22:00 - 23:00", "23:00 - 00:00", "00:00 - 01:00", "01:00 - 02:00", "02:00 - 03:00", "03:00 - 04:00"],
       socialLinks: DEFAULT_SOCIAL_LINKS.map((s) => ({ ...s }))
@@ -1812,7 +1822,7 @@ function normalizeDatabaseState(parsed) {
     parsed.storeSettings.upiVpa = process.env.ADMIN_UPI_VPA || "indori.teanight@upi";
   }
   if (!parsed.storeSettings.upiPayeeName) {
-    parsed.storeSettings.upiPayeeName = process.env.ADMIN_UPI_PAYEE_NAME || "Chai Pe Charcha ITN";
+    parsed.storeSettings.upiPayeeName = process.env.ADMIN_UPI_PAYEE_NAME || "chuskify";
   }
   if (!Array.isArray(parsed.storeSettings.socialLinks)) {
     parsed.storeSettings.socialLinks = DEFAULT_SOCIAL_LINKS.map((s) => ({ ...s }));
@@ -2120,7 +2130,7 @@ class StoreManager {
       if (fs.existsSync(DB_FILE)) {
         const raw = fs.readFileSync(DB_FILE, "utf-8");
         const parsed = JSON.parse(raw);
-        if (parsed && Array.isArray(parsed.users) && Array.isArray(parsed.heroSlides) && Array.isArray(parsed.musicLibrary) && parsed.users.some((u) => u.email.endsWith("@chaipecharcha.in"))) {
+        if (parsed && Array.isArray(parsed.users) && Array.isArray(parsed.heroSlides) && Array.isArray(parsed.musicLibrary) && parsed.users.some((u) => u.email.endsWith("@chuskify.in") || u.email.endsWith("@chaipecharcha.in"))) {
           return normalizeDatabaseState(parsed);
         }
       }
