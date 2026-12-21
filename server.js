@@ -39,6 +39,17 @@ import {
   syncOrderToIpp
 } from "./ippService.js";
 import { registerVisitorRoutes } from "./visitorService.js";
+import {
+  getEmailConfigStatus,
+  getOtpPolicy,
+  maskEmail,
+  sendOtpEmail
+} from "./emailService.js";
+import {
+  isCloudinaryConfigured,
+  uploadImageToCloudinary,
+  uploadLocalFileToCloudinary
+} from "./cloudinaryService.js";
 let activeSocketIo = null;
 const BACKEND_ONLY = Boolean(
   process.argv.includes("--backend-only") ||
@@ -229,7 +240,7 @@ function recordActivity(io, actor, area, action, summary) {
     id: `act_${crypto.randomUUID().slice(0, 8)}`,
     userId: actor?.id,
     actorName: actor?.fullName || "Guest User",
-    actorHandle: actor?.email || "guest@chaipecharcha.in",
+    actorHandle: actor?.email || "guest@chuskify.in",
     area,
     action,
     summary,
@@ -260,11 +271,58 @@ function isSuspiciousPhone(cleanPhone) {
   if (badSamples.has(cleanPhone)) return true;
   return false;
 }
-function generateWhatsAppOtp() {
-  const secret = process.env.WHATSAPP_VERIFY_TOKEN || "itn-whatsapp-secret";
-  const digest = crypto.createHmac("sha256", secret).update(crypto.randomUUID()).digest();
-  const num = digest.readUInt32BE(0) % 9e5 + 1e5;
-  return String(num);
+function generateEmailOtp() {
+  return String(crypto.randomInt(100000, 1000000));
+}
+function hashOtpCode(otp, salt = crypto.randomBytes(16).toString("hex")) {
+  const otpHash = crypto.createHash("sha256").update(`${salt}:${String(otp).trim()}`).digest("hex");
+  return { otpHash, otpSalt: salt };
+}
+function verifyOtpHash(otp, storedHash, storedSalt) {
+  if (!otp || !storedHash || !storedSalt) return false;
+  const derived = Buffer.from(
+    crypto.createHash("sha256").update(`${storedSalt}:${String(otp).trim()}`).digest("hex"),
+    "hex"
+  );
+  const expected = Buffer.from(String(storedHash), "hex");
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+function isValidEmailAddress(email) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || "").trim().toLowerCase());
+}
+function findUserForEmailOtp(rawIdentifier) {
+  const clean = String(rawIdentifier || "").trim().toLowerCase();
+  if (!clean) return null;
+  const normalizedChuskify = clean.includes("@") ? clean : `${clean}@chuskify.in`;
+  const normalizedLegacy = clean.includes("@") ? clean : `${clean}@chaipecharcha.in`;
+  return store.db.users.find((u) => {
+    const uContact = String(u.contactEmail || "").trim().toLowerCase();
+    const uEmail = String(u.email || "").trim().toLowerCase();
+    const uName = String(u.username || "").trim().toLowerCase();
+    return (
+      (uContact && uContact === clean) ||
+      uEmail === clean ||
+      uEmail === normalizedChuskify ||
+      uEmail === normalizedLegacy ||
+      uName === clean
+    );
+  }) || null;
+}
+function getUserOtpTargetEmail(user) {
+  if (!user) return "";
+  const contact = String(user.contactEmail || "").trim().toLowerCase();
+  if (isValidEmailAddress(contact)) return contact;
+  const primary = String(user.email || "").trim().toLowerCase();
+  if (isValidEmailAddress(primary)) return primary;
+  return "";
+}
+function clearUserEmailOtpFields(user) {
+  user.emailOtpHash = void 0;
+  user.emailOtpSalt = void 0;
+  user.emailOtpExpiresAt = void 0;
+  user.emailOtpAttempts = 0;
+  user.emailOtpLastSentAt = void 0;
 }
 function creditWallet(user, coins, reason, io, allowNegative = false) {
   const next = (user.walletCoins || 0) + coins;
@@ -762,6 +820,71 @@ async function startServer() {
     }
     emitOrdersUpdated(order.id);
   };
+  app.get("/api/brand", (_req, res) => {
+    const s = store.db.settings || {};
+    const envLogo = String(process.env.CHUSKIFY_LOGO_URL || "").trim();
+    const logoUrl = envLogo || s.brandLogoUrl || "/assets/chuskify/logo.png";
+    const logoDarkUrl = s.brandLogoDarkUrl || envLogo || "/assets/chuskify/logo-dark.png";
+    const logoMarkUrl = s.brandLogoMarkUrl || "/assets/chuskify/logo-mark.png";
+    res.json({
+      name: "Chuskify",
+      logoUrl,
+      logoDarkUrl,
+      logoMarkUrl,
+      cloudinaryConfigured: isCloudinaryConfigured()
+    });
+  });
+  app.post("/api/uploads/image", requireAuth, async (req, res) => {
+    const rawImage = typeof req.body?.image === "string"
+      ? req.body.image
+      : typeof req.body?.dataUrl === "string"
+        ? req.body.dataUrl
+        : "";
+    const folder = typeof req.body?.folder === "string" ? req.body.folder : "chuskify/uploads";
+    if (!rawImage.trim()) {
+      res.status(400).json({ error: "Provide an image data URL or http/https image URL." });
+      return;
+    }
+    try {
+      const uploaded = await uploadImageToCloudinary(rawImage, { folder });
+      res.status(201).json(uploaded);
+    } catch (err) {
+      const code = err?.code;
+      const status = code === "CLOUDINARY_NOT_CONFIGURED" ? 503 : code === "IMAGE_TOO_LARGE" ? 413 : code === "INVALID_IMAGE" ? 400 : 502;
+      res.status(status).json({ error: err instanceof Error ? err.message : "Image upload failed." });
+    }
+  });
+  app.post("/api/admin/cloudinary/upload-logo", requireAuth, requireAdmin, async (_req, res) => {
+    if (!isCloudinaryConfigured()) {
+      res.status(503).json({
+        error: "Cloudinary env vars not configured yet. Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET."
+      });
+      return;
+    }
+    try {
+      const [light, dark, white, mark] = await Promise.all([
+        uploadLocalFileToCloudinary("frontend/public/assets/chuskify/logo.png", { folder: "chuskify/brand", publicId: "chuskify_logo" }),
+        uploadLocalFileToCloudinary("frontend/public/assets/chuskify/logo-dark.png", { folder: "chuskify/brand", publicId: "chuskify_logo_dark" }),
+        uploadLocalFileToCloudinary("frontend/public/assets/chuskify/logo-white.png", { folder: "chuskify/brand", publicId: "chuskify_logo_white" }),
+        uploadLocalFileToCloudinary("frontend/public/assets/chuskify/logo-mark.png", { folder: "chuskify/brand", publicId: "chuskify_logo_mark" })
+      ]);
+      if (!store.db.settings) store.db.settings = {};
+      store.db.settings.brandLogoUrl = light.url;
+      store.db.settings.brandLogoDarkUrl = dark.url;
+      store.db.settings.brandLogoWhiteUrl = white.url;
+      store.db.settings.brandLogoMarkUrl = mark.url;
+      store.save();
+      res.json({
+        ok: true,
+        logoUrl: light.url,
+        logoDarkUrl: dark.url,
+        logoWhiteUrl: white.url,
+        logoMarkUrl: mark.url
+      });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : "Failed to upload logo to Cloudinary." });
+    }
+  });
   app.get("/api/auth/me", (req, res) => {
     if (!req.authUser) {
       res.json({ user: null });
@@ -772,12 +895,13 @@ async function startServer() {
     }
     res.json({ user: sanitizeUser(req.authUser) });
   });
-  app.post("/api/auth/register", (req, res) => {
+  app.post("/api/auth/register", async (req, res) => {
     const {
       fullName,
       username,
       password,
       phone,
+      email,
       contactEmail,
       country = "India",
       preferredLanguage = "Hindi / English",
@@ -787,7 +911,18 @@ async function startServer() {
       res.status(400).json({ error: "Full name is required." });
       return;
     }
-    const cleanUsername = String(username || "").trim().toLowerCase().replace(/@chaipecharcha\.in$/, "").replace(/@idealy\.in$/, "").replace(/[^a-z0-9._-]/g, "");
+    const rawEmail = String(contactEmail || email || "").trim().toLowerCase();
+    if (!isValidEmailAddress(rawEmail)) {
+      res.status(400).json({ error: "A valid email address is required for OTP verification." });
+      return;
+    }
+    const rawUsernameInput = String(username || "").trim().toLowerCase();
+    const derivedFromEmail = rawEmail.split("@")[0] || "";
+    const cleanUsername = (rawUsernameInput || derivedFromEmail)
+      .replace(/@chuskify\.in$/, "")
+      .replace(/@chaipecharcha\.in$/, "")
+      .replace(/@idealy\.in$/, "")
+      .replace(/[^a-z0-9._-]/g, "");
     if (cleanUsername.length < 3) {
       res.status(400).json({ error: "Username must be at least 3 alphanumeric characters." });
       return;
@@ -801,20 +936,42 @@ async function startServer() {
       res.status(400).json({ error: "Password must be at least 6 characters." });
       return;
     }
-    const generatedEmail = `${cleanUsername}@chaipecharcha.in`;
-    const exists = store.db.users.find(
-      (u) => u.username === cleanUsername || u.email.toLowerCase() === generatedEmail
+    const generatedEmail = `${cleanUsername}@chuskify.in`;
+    const existsHandle = store.db.users.find(
+      (u) =>
+        String(u.username || "").toLowerCase() === cleanUsername ||
+        String(u.email || "").toLowerCase() === generatedEmail ||
+        String(u.email || "").toLowerCase() === `${cleanUsername}@chaipecharcha.in`
     );
-    if (exists) {
+    if (existsHandle) {
       res.status(409).json({ error: `${generatedEmail} is already taken. Try another username.` });
+      return;
+    }
+    const existsContactEmail = store.db.users.find(
+      (u) => String(u.contactEmail || "").trim().toLowerCase() === rawEmail
+    );
+    if (existsContactEmail) {
+      if (existsContactEmail.emailVerified === false) {
+        res.status(409).json({
+          error: "This email is already registered but not verified yet. Please verify your OTP.",
+          requiresEmailVerification: true,
+          email: maskEmail(rawEmail),
+          rawEmail
+        });
+        return;
+      }
+      res.status(409).json({ error: "An account with this email address already exists. Please sign in." });
       return;
     }
     const { passwordHash, salt } = hashPassword(String(password));
     const refCode = `${cleanUsername.slice(0, 6).toUpperCase()}${Math.floor(10 + Math.random() * 89)}`;
     const newUserId = `usr_${crypto.randomUUID().slice(0, 8)}`;
-    const otp = generateWhatsAppOtp();
+    const otp = generateEmailOtp();
+    const { otpHash, otpSalt } = hashOtpCode(otp);
+    const otpPolicy = getOtpPolicy();
+    const nowMs = Date.now();
     const suspicious = isSuspiciousPhone(cleanPhone);
-    const createdIso = (/* @__PURE__ */ new Date()).toISOString();
+    const createdIso = new Date(nowMs).toISOString();
     const existingCardNumbers = new Set(
       store.db.users.map((u) => u.loyaltyCardNumber).filter(Boolean)
     );
@@ -828,13 +985,13 @@ async function startServer() {
       fullName: fullName.trim(),
       username: cleanUsername,
       email: generatedEmail,
-      contactEmail: contactEmail ? String(contactEmail).trim() : void 0,
+      contactEmail: rawEmail,
       phone: cleanPhone,
       role: "customer",
       country: String(country),
       preferredLanguage: String(preferredLanguage),
       location: "Indore, MP",
-      bio: "Member at Chai Pe Charcha \u2014 Powered by ITN.",
+      bio: "Member at Chuskify.",
       education: "",
       professionalBackground: "",
       skills: [],
@@ -851,10 +1008,17 @@ async function startServer() {
       freeChaiCredits: 0,
       walletDiscount: 0,
       walletCoins: 0,
-      walletUpiId: `${cleanUsername}.wallet@chaipecharcha.in`,
+      walletUpiId: `${cleanUsername}.wallet@chuskify.in`,
       loyaltyCardNumber,
       loyaltyCardExpiry,
       walletHistory: [],
+      emailVerified: false,
+      emailBonusAwarded: false,
+      emailOtpHash: otpHash,
+      emailOtpSalt: otpSalt,
+      emailOtpExpiresAt: new Date(nowMs + otpPolicy.expiryMs).toISOString(),
+      emailOtpAttempts: 0,
+      emailOtpLastSentAt: new Date(nowMs).toISOString(),
       phoneVerified: false,
       penaltyPoints: 0,
       codCancelCount: 0,
@@ -863,7 +1027,6 @@ async function startServer() {
       isBlocked: false,
       isRestricted: false,
       seenStoryIds: [],
-      whatsappVerifyCode: otp,
       createdAt: createdIso,
       passwordHash,
       salt
@@ -886,7 +1049,7 @@ async function startServer() {
           friendName: fullName.trim(),
           friendPhone: cleanPhone,
           status: "Qualified",
-          createdAt: (/* @__PURE__ */ new Date()).toISOString()
+          createdAt: new Date(nowMs).toISOString()
         });
         const qualifiedCount = store.db.referrals.filter(
           (r) => r.referrerUserId === referrer.id && r.status === "Qualified"
@@ -915,118 +1078,223 @@ async function startServer() {
       newUser,
       "auth",
       "USER_REGISTERED",
-      `Registered ${newUser.email} (${suspicious ? "flagged fake mobile -1 penalty" : "awaiting WhatsApp verification"})`
+      `Registered ${newUser.email} (awaiting Email OTP verification)`
     );
-    const token = issuePersistentSession(newUser.id);
     store.save();
     broadcastUserStats();
-    setSessionCookie(res, token);
-    const waLink = `https://wa.me/91${cleanPhone}?text=${encodeURIComponent(
-      `Chai Pe Charcha Verification Code: ${otp} for ${generatedEmail}`
-    )}`;
+
+    let emailSent = false;
+    let emailError = "";
+    try {
+      await sendOtpEmail({ to: rawEmail, name: newUser.fullName, otp });
+      emailSent = true;
+    } catch (err) {
+      emailError = err instanceof Error ? err.message : "Failed to send verification email.";
+      console.warn(`[Chuskify Email OTP] Register send failed for ${maskEmail(rawEmail)}: ${emailError}`);
+    }
+
+    // IMPORTANT: Never issue a session token/cookie before Email OTP verification!
     res.status(201).json({
       user: sanitizeUser(newUser),
-      token,
-      whatsappVerify: {
+      emailVerify: {
         required: true,
-        phone: cleanPhone,
-        suspicious,
-        waLink,
+        email: rawEmail,
+        maskedEmail: maskEmail(rawEmail),
+        emailSent,
+        emailError: emailSent ? "" : emailError,
+        expirySeconds: Math.round(otpPolicy.expiryMs / 1000),
+        cooldownSeconds: otpPolicy.cooldownSeconds,
         bonusCoins: 10,
-        message: suspicious ? "Suspicious phone pattern detected (-1 Coin penalty). Update with a valid 10-digit WhatsApp number to claim +10 Coins." : "Send your verification ping on WhatsApp and enter the 6-digit code to earn +10 Coins.",
-        devCodePreview: otp
+        message: emailSent
+          ? `6-digit verification OTP ${maskEmail(rawEmail)} par bhej diya gaya hai. Verify karke +10 Wallet Coins paayein!`
+          : `Account create ho gaya hai, lekin OTP email send nahi ho paaya: ${emailError}`
       }
     });
   });
-  app.post("/api/auth/whatsapp/request", requireAuth, (req, res) => {
-    const me = req.authUser;
-    const cleanPhone = String(req.body?.phone || me.phone || "").replace(/\D/g, "");
-    if (cleanPhone.length !== 10) {
-      res.status(400).json({ error: "Enter a valid 10-digit mobile number for WhatsApp verification." });
+
+  const handleIssueEmailOtp = async (req, res) => {
+    const rawId = typeof req.body?.email === "string"
+      ? req.body.email
+      : typeof req.body?.identifier === "string"
+        ? req.body.identifier
+        : "";
+    if (!rawId.trim()) {
+      res.status(400).json({ error: "Registered email address is required." });
       return;
     }
-    me.phone = cleanPhone;
-    const otp = generateWhatsAppOtp();
-    me.whatsappVerifyCode = otp;
-    const suspicious = isSuspiciousPhone(cleanPhone);
-    if (suspicious) {
-      me.penaltyPoints = (me.penaltyPoints || 0) + 1;
-      creditWallet(me, -1, "Fake/Invalid Mobile Penalty (-1 Coin)", io, true);
-      recordActivity(io, me, "wallet", "FAKE_NUMBER_PENALTY", `Detected suspicious mobile ${cleanPhone}: -1 coin penalty`);
+    const user = findUserForEmailOtp(rawId);
+    if (!user) {
+      res.status(404).json({ error: "No account found with this email address." });
+      return;
     }
-    store.save();
-    const waLink = `https://wa.me/91${cleanPhone}?text=${encodeURIComponent(
-      `Chai Pe Charcha Verification Code: ${otp} for ${me.email}`
-    )}`;
-    res.json({
-      phone: cleanPhone,
-      suspicious,
-      waLink,
-      bonusCoins: 10,
-      message: "WhatsApp verification link ready.",
-      devCodePreview: otp,
-      user: sanitizeUser(me)
-    });
-  });
-  app.post("/api/auth/whatsapp/verify", requireAuth, (req, res) => {
-    const me = req.authUser;
-    const code = String(req.body?.code || "").trim();
-    const cleanPhone = String(req.body?.phone || me.phone || "").replace(/\D/g, "");
-    if (isSuspiciousPhone(cleanPhone)) {
-      me.penaltyPoints = (me.penaltyPoints || 0) + 1;
-      creditWallet(me, -1, "Fake/Invalid Mobile Verification Attempt (-1 Coin Penalty)", io, true);
-      recordActivity(io, me, "wallet", "FAKE_NUMBER_PENALTY", `Failed realistic mobile check (${cleanPhone}): -1 coin`);
-      store.save();
-      res.status(400).json({
-        error: "Fake or invalid mobile number pattern detected! -1 Wallet Coin penalty applied.",
-        user: sanitizeUser(me)
+    if (user.emailVerified === true) {
+      res.status(400).json({ error: "This email is already verified. You can sign in directly." });
+      return;
+    }
+    const targetEmail = getUserOtpTargetEmail(user);
+    if (!targetEmail) {
+      res.status(400).json({ error: "No valid email address is attached to this account." });
+      return;
+    }
+    const otpPolicy = getOtpPolicy();
+    const nowMs = Date.now();
+    const lastSentMs = user.emailOtpLastSentAt ? Date.parse(user.emailOtpLastSentAt) : 0;
+    if (lastSentMs > 0 && nowMs - lastSentMs < otpPolicy.cooldownMs) {
+      const retryAfterSeconds = Math.ceil((otpPolicy.cooldownMs - (nowMs - lastSentMs)) / 1000);
+      res.status(429).json({
+        error: `Please wait ${retryAfterSeconds}s before requesting another OTP.`,
+        retryAfterSeconds
       });
       return;
     }
-    if (!me.whatsappVerifyCode || code !== me.whatsappVerifyCode) {
-      me.penaltyPoints = (me.penaltyPoints || 0) + 1;
-      creditWallet(me, -1, "Failed WhatsApp Verification Code (-1 Coin Penalty)", io, true);
-      store.save();
-      res.status(400).json({
-        error: "Incorrect WhatsApp verification code. -1 Wallet Coin penalty applied.",
-        user: sanitizeUser(me)
+
+    const otp = generateEmailOtp();
+    const { otpHash, otpSalt } = hashOtpCode(otp);
+    user.emailOtpHash = otpHash;
+    user.emailOtpSalt = otpSalt;
+    user.emailOtpExpiresAt = new Date(nowMs + otpPolicy.expiryMs).toISOString();
+    user.emailOtpAttempts = 0;
+    user.emailOtpLastSentAt = new Date(nowMs).toISOString();
+    store.save();
+
+    try {
+      await sendOtpEmail({ to: targetEmail, name: user.fullName, otp });
+      recordActivity(io, user, "auth", "EMAIL_OTP_SENT", `Sent Email OTP to ${maskEmail(targetEmail)}`);
+      res.json({
+        sent: true,
+        email: targetEmail,
+        maskedEmail: maskEmail(targetEmail),
+        expirySeconds: Math.round(otpPolicy.expiryMs / 1000),
+        cooldownSeconds: otpPolicy.cooldownSeconds,
+        message: `Fresh 6-digit OTP ${maskEmail(targetEmail)} par bhej diya gaya hai.`
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Unable to send OTP email right now.";
+      const status = err?.code === "EMAIL_NOT_CONFIGURED" ? 503 : err?.code === "SMTP_BLOCKED_OR_TIMEOUT" ? 504 : 502;
+      res.status(status).json({ error: msg, providerStatus: getEmailConfigStatus() });
+    }
+  };
+
+  app.post("/api/auth/send-otp", handleIssueEmailOtp);
+  app.post("/api/auth/resend-otp", handleIssueEmailOtp);
+
+  app.post("/api/auth/verify-otp", (req, res) => {
+    const rawId = typeof req.body?.email === "string"
+      ? req.body.email
+      : typeof req.body?.identifier === "string"
+        ? req.body.identifier
+        : "";
+    const rawOtp = typeof req.body?.otp === "string"
+      ? req.body.otp
+      : typeof req.body?.code === "string"
+        ? req.body.code
+        : "";
+    const cleanOtp = rawOtp.replace(/\D/g, "");
+    if (!rawId.trim() || cleanOtp.length !== 6) {
+      res.status(400).json({ error: "Valid email and 6-digit OTP code are required." });
+      return;
+    }
+    const user = findUserForEmailOtp(rawId);
+    if (!user) {
+      res.status(404).json({ error: "Account not found. Please register again." });
+      return;
+    }
+    if (user.emailVerified === true) {
+      res.json({
+        verified: true,
+        alreadyVerified: true,
+        bonusCredited: 0,
+        message: "Email is already verified. Please sign in.",
+        user: sanitizeUser(user)
       });
       return;
     }
-    const alreadyVerified = Boolean(me.phoneVerified);
-    me.phone = cleanPhone;
-    me.phoneVerified = true;
-    me.whatsappVerifyCode = void 0;
-    if (!alreadyVerified) {
-      creditWallet(me, 10, "Signup & WhatsApp Mobile Verification Bonus (+10 Coins)", io);
-      recordActivity(io, me, "wallet", "SIGNUP_WHATSAPP_BONUS", `Verified WhatsApp ${cleanPhone} & credited +10 Coins`);
+    const otpPolicy = getOtpPolicy();
+    if (!user.emailOtpHash || !user.emailOtpSalt || !user.emailOtpExpiresAt) {
+      res.status(400).json({ error: "No active OTP found. Please request a new OTP." });
+      return;
     }
+    const expiresMs = Date.parse(user.emailOtpExpiresAt);
+    if (!Number.isFinite(expiresMs) || Date.now() > expiresMs) {
+      clearUserEmailOtpFields(user);
+      store.save();
+      res.status(400).json({ error: "OTP has expired (5 minutes limit). Please click Resend OTP." });
+      return;
+    }
+    const attempts = Number(user.emailOtpAttempts || 0);
+    if (attempts >= otpPolicy.maxAttempts) {
+      clearUserEmailOtpFields(user);
+      store.save();
+      res.status(429).json({ error: "Too many incorrect attempts. Please request a new OTP." });
+      return;
+    }
+    if (!verifyOtpHash(cleanOtp, user.emailOtpHash, user.emailOtpSalt)) {
+      user.emailOtpAttempts = attempts + 1;
+      const remaining = Math.max(0, otpPolicy.maxAttempts - user.emailOtpAttempts);
+      if (remaining === 0) {
+        clearUserEmailOtpFields(user);
+      }
+      store.save();
+      res.status(400).json({
+        error: remaining > 0
+          ? `Incorrect OTP. ${remaining} attempt(s) remaining.`
+          : "Maximum incorrect attempts reached. Please click Resend OTP.",
+        attemptsRemaining: remaining
+      });
+      return;
+    }
+
+    const bonusAlreadyAwarded = Boolean(user.emailBonusAwarded || user.phoneVerified);
+    user.emailVerified = true;
+    user.emailVerifiedAt = new Date().toISOString();
+    clearUserEmailOtpFields(user);
+
+    let bonusCredited = 0;
+    if (!bonusAlreadyAwarded) {
+      user.emailBonusAwarded = true;
+      creditWallet(user, 10, "Signup & Email OTP Verification Bonus (+10 Coins)", io);
+      bonusCredited = 10;
+      recordActivity(io, user, "wallet", "SIGNUP_EMAIL_BONUS", `Verified email & credited +10 Coins`);
+    }
+    recordActivity(io, user, "auth", "EMAIL_VERIFIED", `${user.email} verified via Email OTP`);
     store.save();
-    io.emit("user:updated", { user: sanitizeUser(me) });
+    io.emit("user:updated", { user: sanitizeUser(user) });
+
     res.json({
       verified: true,
-      bonusCredited: alreadyVerified ? 0 : 10,
-      message: alreadyVerified ? "WhatsApp mobile verified!" : "WhatsApp verified! +10 Tapri Wallet Coins credited.",
-      user: sanitizeUser(me)
+      bonusCredited,
+      message: bonusCredited > 0
+        ? "Email verified! +10 Chuskify Wallet Coins credited. Ab aap login kar sakte hain."
+        : "Email verified! Ab aap login kar sakte hain.",
+      user: sanitizeUser(user)
     });
   });
+
   app.post("/api/auth/login", (req, res) => {
     const { identifier, password } = req.body || {};
     const rawId = String(identifier || "").trim().toLowerCase();
     if (!rawId || !password) {
-      res.status(400).json({ error: "Username/@chaipecharcha.in ID and password are required." });
+      res.status(400).json({ error: "Email, username, or @chuskify.in ID and password are required." });
       return;
     }
-    const normalizedEmail = rawId.includes("@") ? rawId : `${rawId}@chaipecharcha.in`;
-    const user = store.db.users.find(
-      (u) => u.email.toLowerCase() === normalizedEmail || u.username.toLowerCase() === rawId
-    );
+    const user = findUserForEmailOtp(rawId);
     if (!user || !verifyPassword(String(password), user.passwordHash, user.salt)) {
-      res.status(401).json({ error: "Invalid credentials. Check your @chaipecharcha.in ID and password." });
+      res.status(401).json({ error: "Invalid credentials. Check your email/ID and password." });
       return;
     }
     if (user.isBlocked) {
       res.status(403).json({ error: "This account has been blocked by the Admin team." });
+      return;
+    }
+    // Block unverified accounts ONLY when emailVerified is explicitly false (legacy users remain verified!)
+    if (user.emailVerified === false) {
+      const targetEmail = getUserOtpTargetEmail(user);
+      res.status(403).json({
+        error: "Please verify your email OTP before signing in.",
+        requiresEmailVerification: true,
+        email: targetEmail,
+        maskedEmail: maskEmail(targetEmail)
+      });
       return;
     }
     if (!user.loyaltyCardNumber) {
@@ -1062,14 +1330,11 @@ async function startServer() {
     const rawId = String(identifier || "").trim().toLowerCase();
     const cleanPhone = String(phone || "").replace(/\D/g, "");
     if (!rawId || cleanPhone.length < 10 || !newPassword || String(newPassword).length < 6) {
-      res.status(400).json({ error: "Provide your @chaipecharcha.in ID, registered phone, and a 6+ char password." });
+      res.status(400).json({ error: "Provide your email/@chuskify.in ID, registered phone, and a 6+ char password." });
       return;
     }
-    const normalizedEmail = rawId.includes("@") ? rawId : `${rawId}@chaipecharcha.in`;
-    const user = store.db.users.find(
-      (u) => (u.email.toLowerCase() === normalizedEmail || u.username.toLowerCase() === rawId) && u.phone === cleanPhone
-    );
-    if (!user) {
+    const user = findUserForEmailOtp(rawId);
+    if (!user || user.phone !== cleanPhone) {
       res.status(404).json({ error: "No matching account found for that ID and phone number." });
       return;
     }
@@ -1143,7 +1408,7 @@ async function startServer() {
     }
     if (!me.connectedIds.includes(target.id)) me.connectedIds.push(target.id);
     if (!target.connectedIds.includes(me.id)) target.connectedIds.push(me.id);
-    createNotification(target.id, "Connection established", `${me.fullName} connected with you on Chai Pe Charcha.`, "/community?tab=people");
+    createNotification(target.id, "Connection established", `${me.fullName} connected with you on Chuskify.`, "/community?tab=people");
     store.save();
     res.json({ user: sanitizeUser(me) });
   });
@@ -2592,7 +2857,7 @@ async function startServer() {
       country: "India",
       preferredLanguage: "Hindi / English",
       location: "Indore Support Desk",
-      bio: "Dedicated Chai Pe Charcha Support Agent",
+      bio: "Dedicated Chuskify Support Agent",
       education: "",
       professionalBackground: "Customer Support",
       skills: ["Live Chat", "Order Support"],
@@ -3562,7 +3827,7 @@ async function startServer() {
       sku,
       name,
       category,
-      description: String(body.description || "Freshly prepared at Indori Tea Night hub.").trim(),
+      description: String(body.description || "Freshly prepared at Chuskify hub.").trim(),
       price,
       originalPrice,
       foodCost,
@@ -3594,7 +3859,7 @@ async function startServer() {
     const body = req.body || {};
     if (typeof body.name === "string" && body.name.trim()) item.name = body.name.trim();
     if (typeof body.category === "string" && body.category.trim()) item.category = body.category.trim();
-    if (typeof body.description === "string") item.description = body.description.trim() || "Freshly prepared at Indori Tea Night hub.";
+    if (typeof body.description === "string") item.description = body.description.trim() || "Freshly prepared at Chuskify hub.";
     if (typeof body.sku === "string" && body.sku.trim()) item.sku = body.sku.trim().toUpperCase();
     if (typeof body.portionSize === "string") item.portionSize = body.portionSize.trim() || void 0;
     if (body.price !== void 0 && Number.isFinite(Number(body.price)) && Number(body.price) > 0) {
@@ -4626,7 +4891,7 @@ ${urls.map(
   });
   server.listen(PORT, "0.0.0.0", () => {
     console.log(
-      `Chai Pe Charcha \u2014 Powered by ITN ${BACKEND_ONLY ? "API backend" : "server"} listening on http://0.0.0.0:${PORT}`
+      `Chuskify ${BACKEND_ONLY ? "API backend" : "server"} listening on http://0.0.0.0:${PORT}`
     );
     store
       .initDatabase()
