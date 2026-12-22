@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { isAdminRole, store } from "./store.js";
 import { notifyAdmins, notifyUser } from "./notificationService.js";
+import { getEmailConfigStatus, getOtpPolicy, maskEmail, sendOtpEmail } from "./emailService.js";
 
 const DEFAULT_IPP_SETTINGS = {
   programName: "Chuskify Influencer Partnership Program (IPP)",
@@ -97,6 +98,40 @@ function ensureIppStores() {
     store.db.ippMarketingAssets = DEFAULT_MARKETING_ASSETS.map((a) => ({ ...a }));
   }
   if (!Array.isArray(store.db.ippAuditLogs)) store.db.ippAuditLogs = [];
+  if (!Array.isArray(store.db.ippEmailOtps)) store.db.ippEmailOtps = [];
+}
+
+const IPP_OTP_SECRET = String(process.env.SESSION_SECRET || process.env.JWT_SECRET || "chuskify_ipp_otp_v1");
+
+function hashIppOtp(email, code) {
+  return crypto
+    .createHmac("sha256", IPP_OTP_SECRET)
+    .update(`${String(email).toLowerCase()}:${String(code)}`)
+    .digest("hex");
+}
+
+function createIppVerifyToken(email) {
+  const payload = `${String(email).toLowerCase()}|${Date.now() + 30 * 60 * 1000}`;
+  const sig = crypto.createHmac("sha256", IPP_OTP_SECRET).update(payload).digest("hex");
+  return Buffer.from(`${payload}|${sig}`, "utf8").toString("base64url");
+}
+
+function verifyIppEmailToken(token, expectedEmail) {
+  try {
+    if (!token || typeof token !== "string") return false;
+    const decoded = Buffer.from(token, "base64url").toString("utf8");
+    const parts = decoded.split("|");
+    if (parts.length !== 3) return false;
+    const [email, expStr, sig] = parts;
+    if (String(email).toLowerCase() !== String(expectedEmail).toLowerCase()) return false;
+    if (Number(expStr) < Date.now()) return false;
+    const expectedSig = crypto.createHmac("sha256", IPP_OTP_SECRET).update(`${email}|${expStr}`).digest("hex");
+    const a = Buffer.from(sig, "utf8");
+    const b = Buffer.from(expectedSig, "utf8");
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
 }
 
 function recordIppAudit(actor, action, targetId, summary) {
@@ -515,6 +550,135 @@ function registerIppRoutes(app, io, { requireAuth, requireAdmin, recordAudit }) 
     }
   });
 
+  // Send 6-digit Email OTP via Brevo for Influencer verification
+  app.post("/api/ipp/send-otp", async (req, res) => {
+    try {
+      ensureIppStores();
+      const email = String(req.body?.email || "").trim().toLowerCase().slice(0, 140);
+      const name = String(req.body?.name || "Creator").trim().slice(0, 80);
+      if (!email || !email.includes("@")) {
+        return void res.status(400).json({ error: "Please enter a valid email address." });
+      }
+      const policy = getOtpPolicy();
+      const cooldownMs = (policy.cooldownSeconds || 60) * 1000;
+      const expiryMs = (policy.expiryMinutes || 5) * 60 * 1000;
+      const now = Date.now();
+
+      const existing = store.db.ippEmailOtps.find((r) => r.email === email);
+      if (existing && now - Number(existing.sentAt || 0) < cooldownMs) {
+        const waitSec = Math.ceil((cooldownMs - (now - Number(existing.sentAt || 0))) / 1000);
+        return void res.status(429).json({
+          error: `Please wait ${waitSec}s before requesting another OTP.`,
+          retryAfterSeconds: waitSec
+        });
+      }
+
+      const emailStatus = getEmailConfigStatus();
+      if (!emailStatus.configured) {
+        return void res.status(503).json({
+          error: "Brevo email service is not configured on this server yet.",
+          code: "EMAIL_NOT_CONFIGURED"
+        });
+      }
+
+      const otp = String(crypto.randomInt(100000, 1000000));
+      const otpHash = hashIppOtp(email, otp);
+
+      await sendOtpEmail({ to: email, name, otp });
+
+      store.db.ippEmailOtps = store.db.ippEmailOtps.filter((r) => r.email !== email);
+      store.db.ippEmailOtps.unshift({
+        email,
+        otpHash,
+        sentAt: now,
+        expiresAt: now + expiryMs,
+        attempts: 0
+      });
+      if (store.db.ippEmailOtps.length > 500) {
+        store.db.ippEmailOtps = store.db.ippEmailOtps.slice(0, 500);
+      }
+      store.save();
+      res.json({
+        sent: true,
+        maskedEmail: maskEmail(email),
+        cooldownSeconds: policy.cooldownSeconds || 60,
+        expiryMinutes: policy.expiryMinutes || 5
+      });
+    } catch (err) {
+      console.error("[IPP] send-otp error:", err?.message || err);
+      res.status(err?.code === "EMAIL_NOT_CONFIGURED" ? 503 : 500).json({
+        error: err?.code === "EMAIL_NOT_CONFIGURED"
+          ? "Brevo email service is not configured yet."
+          : "Could not send verification OTP email right now."
+      });
+    }
+  });
+
+  // Verify 6-digit Influencer Email OTP
+  app.post("/api/ipp/verify-otp", (req, res) => {
+    try {
+      ensureIppStores();
+      const email = String(req.body?.email || "").trim().toLowerCase().slice(0, 140);
+      const otp = String(req.body?.otp || "").replace(/\D/g, "").slice(0, 6);
+      if (!email || !email.includes("@")) {
+        return void res.status(400).json({ error: "Valid email address is required." });
+      }
+      if (otp.length !== 6) {
+        return void res.status(400).json({ error: "Please enter the 6-digit OTP code." });
+      }
+      const record = store.db.ippEmailOtps.find((r) => r.email === email);
+      if (!record) {
+        return void res.status(400).json({ error: "No active OTP found for this email. Please request a new OTP." });
+      }
+      if (Date.now() > Number(record.expiresAt || 0)) {
+        store.db.ippEmailOtps = store.db.ippEmailOtps.filter((r) => r.email !== email);
+        store.save();
+        return void res.status(400).json({ error: "OTP has expired. Please request a new OTP." });
+      }
+      if (Number(record.attempts || 0) >= 5) {
+        store.db.ippEmailOtps = store.db.ippEmailOtps.filter((r) => r.email !== email);
+        store.save();
+        return void res.status(429).json({ error: "Too many incorrect attempts. Please request a new OTP." });
+      }
+
+      const providedHash = hashIppOtp(email, otp);
+      const a = Buffer.from(providedHash, "utf8");
+      const b = Buffer.from(String(record.otpHash || ""), "utf8");
+      const match = a.length === b.length && crypto.timingSafeEqual(a, b);
+      if (!match) {
+        record.attempts = Number(record.attempts || 0) + 1;
+        store.save();
+        const remaining = Math.max(0, 5 - record.attempts);
+        return void res.status(400).json({
+          error: `Incorrect OTP. ${remaining} attempt(s) remaining.`
+        });
+      }
+
+      store.db.ippEmailOtps = store.db.ippEmailOtps.filter((r) => r.email !== email);
+
+      // Mark existing IPP application / user email as verified if matched
+      const partner = store.db.ippApplications.find((a) => String(a.email || "").toLowerCase() === email);
+      if (partner) {
+        partner.emailVerified = true;
+        partner.emailVerifiedAt = new Date().toISOString();
+      }
+      const linkedUser = store.db.users.find((u) => String(u.email || "").toLowerCase() === email);
+      if (linkedUser && !linkedUser.emailVerified) {
+        linkedUser.emailVerified = true;
+      }
+
+      store.save();
+      res.json({
+        emailVerified: true,
+        email,
+        verificationToken: createIppVerifyToken(email)
+      });
+    } catch (err) {
+      console.error("[IPP] verify-otp error:", err);
+      res.status(500).json({ error: "Could not verify OTP right now." });
+    }
+  });
+
   // Public Influencer Application form submission
   app.post("/api/ipp/apply", (req, res) => {
     try {
@@ -559,6 +723,18 @@ function registerIppRoutes(app, io, { requireAuth, requireAdmin, recordAudit }) 
         });
       }
 
+      const emailVerifiedViaToken = verifyIppEmailToken(body.emailVerificationToken, email);
+      const emailVerifiedViaAuth =
+        Boolean(req.authUser) &&
+        String(req.authUser.email || "").toLowerCase() === email &&
+        Boolean(req.authUser.emailVerified);
+      if (!emailVerifiedViaToken && !emailVerifiedViaAuth) {
+        return void res.status(403).json({
+          error: "Please verify your email address with the 6-digit OTP before submitting your application.",
+          code: "EMAIL_OTP_REQUIRED"
+        });
+      }
+
       const nowIso = new Date().toISOString();
       const linkedUser =
         req.authUser ||
@@ -584,6 +760,8 @@ function registerIppRoutes(app, io, { requireAuth, requireAdmin, recordAudit }) 
         preferredLanguage,
         termsAccepted: true,
         agreedTermsAt: nowIso,
+        emailVerified: true,
+        emailVerifiedAt: nowIso,
         status: "Submitted",
         referralCode: null,
         joiningDate: null,
