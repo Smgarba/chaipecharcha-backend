@@ -56,6 +56,21 @@ function getEmailConfigStatus() {
   };
 }
 
+function resolvePublicSiteUrl() {
+  const candidates = [
+    process.env.FRONTEND_URL,
+    process.env.VITE_SITE_URL,
+    process.env.PUBLIC_SITE_URL
+  ];
+  for (const raw of candidates) {
+    const clean = String(raw || "").trim().replace(/\/+$/, "");
+    if (/^https:\/\//i.test(clean) && !clean.includes("MY_APP_URL")) {
+      return clean;
+    }
+  }
+  return "https://chuskify.live";
+}
+
 function formatOtpForEmail(otp) {
   const digits = String(otp || "").replace(/\D/g, "");
   return digits.length === 6 ? `${digits.slice(0, 3)} ${digits.slice(3)}` : digits;
@@ -63,27 +78,38 @@ function formatOtpForEmail(otp) {
 
 function buildOtpEmailContent({ name, otp, expiryMinutes }) {
   const safeName = escapeHtml(name || "there");
-  const spacedOtp = escapeHtml(formatOtpForEmail(otp));
-  const brandName = escapeHtml(process.env.EMAIL_FROM_NAME || process.env.BREVO_SENDER_NAME || "CHUSKIFY");
+  const rawDigits = String(otp || "").replace(/\D/g, "");
+  const safeRawDigits = escapeHtml(rawDigits);
+  const spacedOtp = formatOtpForEmail(rawDigits);
+  const brandName = escapeHtml(process.env.EMAIL_FROM_NAME || process.env.BREVO_SENDER_NAME || "Chuskify");
   const safeExpiry = escapeHtml(expiryMinutes);
+  const siteUrl = resolvePublicSiteUrl();
+  const safeSiteUrl = escapeHtml(siteUrl);
+  const safeTermsUrl = escapeHtml(`${siteUrl}/terms`);
+  const safeRefundUrl = escapeHtml(`${siteUrl}/refund-policy`);
 
-  const subject = `${formatOtpForEmail(otp)} is your Chuskify verification code`;
+  const subject = `${spacedOtp} is your Chuskify verification code`;
   const text = [
-    `${process.env.EMAIL_FROM_NAME || "CHUSKIFY"} — Email Verification`,
+    `${process.env.EMAIL_FROM_NAME || "Chuskify"} — Email Verification`,
     "",
     `Hi ${name || "there"},`,
-    "Welcome to Chuskify (chuskify.live)! Apna email verify karne ke liye neeche diya OTP enter karein:",
+    `Welcome to Chuskify (${siteUrl})!`,
+    "Apna email verify karne ke liye neeche diya 6-digit OTP copy karke enter karein:",
     "",
-    `OTP: ${formatOtpForEmail(otp)}`,
+    `OTP: ${rawDigits}`,
     `Valid for ${expiryMinutes} minutes.`,
     "",
-    "Agar aapne account create nahi kiya hai, toh is email ko ignore karein."
+    "Verify & Claim +10 Wallet Coins after signing in.",
+    "",
+    "Agar aapne account create nahi kiya hai, toh is email ko ignore karein.",
+    `Terms & Conditions: ${siteUrl}/terms`,
+    `Refund Policy: ${siteUrl}/refund-policy`
   ].join("\n");
 
   const rawLogoUrl = String(process.env.CHUSKIFY_LOGO_URL || "").trim();
   const safeLogoHtml = /^https:\/\//i.test(rawLogoUrl)
     ? `<img src="${escapeHtml(rawLogoUrl)}" alt="${brandName}" width="160" style="display:block;margin:0 auto;max-width:160px;height:auto;border:0;" />`
-    : `<div style="font-size:24px;font-weight:800;letter-spacing:0.08em;color:#FFFFFF;">${brandName}</div>`;
+    : `<div style="font-size:26px;font-weight:800;letter-spacing:0.06em;color:#FFFFFF;">${brandName}</div>`;
 
   const html = `<!doctype html>
 <html lang="en">
@@ -92,39 +118,74 @@ function buildOtpEmailContent({ name, otp, expiryMinutes }) {
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>${brandName} Email Verification</title>
   </head>
-  <body style="margin:0;padding:0;background-color:#F8FAFC;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0F172A;">
-    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:32px 16px;background-color:#F8FAFC;">
+  <body style="margin:0;padding:0;background-color:#041812;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0F172A;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:36px 16px;background:linear-gradient(180deg,#041812 0%,#06231C 100%);">
       <tr>
         <td align="center">
-          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:480px;background-color:#FFFFFF;border:1px solid #E2E8F0;border-radius:20px;overflow:hidden;box-shadow:0 10px 30px rgba(6,35,28,0.08);">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:500px;background-color:#FFFFFF;border:1px solid #D1FAE5;border-radius:24px;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,0.45);">
             <tr>
-              <td style="background:linear-gradient(135deg,#06231C,#0F172A);padding:26px 28px;text-align:center;border-bottom:3px solid #00C885;">
+              <td style="height:4px;background:linear-gradient(90deg,#10B981,#FCD34D,#FB7185);font-size:0;line-height:0;">&nbsp;</td>
+            </tr>
+            <tr>
+              <td style="background:linear-gradient(135deg,#06231C,#0B241D);padding:28px 28px 24px 28px;text-align:center;">
                 ${safeLogoHtml}
-                <div style="font-size:11px;color:#6EE7B7;letter-spacing:0.12em;text-transform:uppercase;margin-top:8px;font-weight:600;">Email Verification</div>
+                <div style="font-size:11px;color:#FCD34D;letter-spacing:0.16em;text-transform:uppercase;margin-top:10px;font-weight:700;">
+                  Email Verification &middot; +10 Wallet Coins
+                </div>
               </td>
             </tr>
             <tr>
-              <td style="padding:32px 28px 28px 28px;text-align:center;">
-                <h1 style="margin:0 0 12px 0;font-size:20px;font-weight:700;color:#0F172A;">Verify your email address</h1>
+              <td style="padding:34px 28px 26px 28px;text-align:center;">
+                <h1 style="margin:0 0 10px 0;font-size:22px;font-weight:800;color:#06231C;letter-spacing:-0.01em;">Verify your email address</h1>
                 <p style="margin:0 0 24px 0;font-size:14px;line-height:1.6;color:#475569;">
-                  Hi ${safeName}, Welcome to Chuskify! Apna email verify karne ke liye neeche diya OTP enter karein.
+                  Hi <strong style="color:#0F172A;">${safeName}</strong>, welcome to Chuskify! Apna account activate karne aur <strong style="color:#059669;">+10 Wallet Coins</strong> pane ke liye neeche diya 6-digit code copy karke paste karein.
                 </p>
-                <div style="font-size:11px;font-weight:700;letter-spacing:0.14em;color:#059669;text-transform:uppercase;margin-bottom:8px;">
-                  Your Verification Code
-                </div>
-                <div style="display:inline-block;padding:16px 28px;background-color:#ECFDF5;border:2px dashed #10B981;border-radius:14px;font-size:32px;font-weight:800;letter-spacing:0.18em;color:#065F46;font-family:'Courier New',monospace;">
-                  ${spacedOtp}
-                </div>
-                <p style="margin:18px 0 0 0;font-size:13px;font-weight:600;color:#059669;">
-                  Valid for ${safeExpiry} minutes
+
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:0 auto;max-width:340px;background-color:#ECFDF5;border:2px dashed #10B981;border-radius:16px;">
+                  <tr>
+                    <td style="padding:18px 20px 10px 20px;text-align:center;">
+                      <div style="font-size:10px;font-weight:700;letter-spacing:0.18em;color:#047857;text-transform:uppercase;margin-bottom:8px;">
+                        One-Time Verification Code
+                      </div>
+                      <div style="display:inline-block;padding:10px 20px;background-color:#FFFFFF;border:1px solid #A7F3D0;border-radius:12px;font-size:32px;font-weight:800;letter-spacing:0.26em;color:#064E3B;font-family:'Courier New',Courier,monospace;user-select:all;-webkit-user-select:all;-moz-user-select:all;cursor:pointer;">${safeRawDigits}</div>
+                      <div style="margin-top:10px;font-size:11px;font-weight:600;color:#059669;">
+                        Tap or click the code once to select all &amp; copy (Ctrl+C / &#8984;+C)
+                      </div>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td style="padding:0 20px 14px 20px;text-align:center;font-size:11px;color:#64748B;">
+                      Also readable as: <strong style="color:#064E3B;font-family:'Courier New',monospace;">${escapeHtml(spacedOtp)}</strong> &middot; Valid for <strong>${safeExpiry} minutes</strong>
+                    </td>
+                  </tr>
+                </table>
+
+                <table role="presentation" cellspacing="0" cellpadding="0" style="margin:24px auto 0 auto;">
+                  <tr>
+                    <td align="center" style="border-radius:12px;background:linear-gradient(180deg,#10B981,#047857);">
+                      <a href="${safeSiteUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:13px 28px;font-size:13px;font-weight:700;color:#FFFFFF;text-decoration:none;border-radius:12px;">
+                        Open Chuskify &amp; Verify
+                      </a>
+                    </td>
+                  </tr>
+                </table>
+
+                <p style="margin:24px 0 0 0;font-size:12px;line-height:1.55;color:#64748B;border-top:1px solid #E2E8F0;padding-top:18px;">
+                  Security note: Ye code kisi ke saath share na karein. Agar aapne account create nahi kiya hai, toh is email ko safely ignore karein.
                 </p>
-                <p style="margin:24px 0 0 0;font-size:12px;line-height:1.5;color:#64748B;border-top:1px solid #F1F5F9;padding-top:18px;">
-                  Agar aapne account create nahi kiya hai, toh is email ko ignore karein.<br />
-                  <span style="color:#94A3B8;">chuskify.live</span>
+                <p style="margin:12px 0 0 0;font-size:11px;color:#64748B;">
+                  <a href="${safeTermsUrl}" target="_blank" rel="noopener noreferrer" style="color:#059669;font-weight:600;text-decoration:underline;">Terms &amp; Conditions</a>
+                  &nbsp;&middot;&nbsp;
+                  <a href="${safeRefundUrl}" target="_blank" rel="noopener noreferrer" style="color:#059669;font-weight:600;text-decoration:underline;">Refund Policy</a>
+                  &nbsp;&middot;&nbsp;
+                  <a href="${safeSiteUrl}" target="_blank" rel="noopener noreferrer" style="color:#64748B;text-decoration:none;">chuskify.live</a>
                 </p>
               </td>
             </tr>
           </table>
+          <div style="margin-top:14px;font-size:11px;color:#A7F3D0;opacity:0.75;">
+            &copy; ${new Date().getUTCFullYear()} Chuskify &middot; Indore, Madhya Pradesh
+          </div>
         </td>
       </tr>
     </table>
