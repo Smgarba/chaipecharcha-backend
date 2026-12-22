@@ -240,7 +240,7 @@ function recordActivity(io, actor, area, action, summary) {
     id: `act_${crypto.randomUUID().slice(0, 8)}`,
     userId: actor?.id,
     actorName: actor?.fullName || "Guest User",
-    actorHandle: actor?.email || "guest@chuskify.in",
+    actorHandle: actor?.email || "guest@chuskify.live",
     area,
     action,
     summary,
@@ -294,7 +294,8 @@ function isValidEmailAddress(email) {
 function findUserForEmailOtp(rawIdentifier) {
   const clean = String(rawIdentifier || "").trim().toLowerCase();
   if (!clean) return null;
-  const normalizedChuskify = clean.includes("@") ? clean : `${clean}@chuskify.in`;
+  const normalizedChuskify = clean.includes("@") ? clean : `${clean}@chuskify.live`;
+  const normalizedLegacyIn = clean.includes("@") ? clean : `${clean}@chuskify.in`;
   const normalizedLegacy = clean.includes("@") ? clean : `${clean}@chaipecharcha.in`;
   return store.db.users.find((u) => {
     const uContact = String(u.contactEmail || "").trim().toLowerCase();
@@ -304,6 +305,7 @@ function findUserForEmailOtp(rawIdentifier) {
       (uContact && uContact === clean) ||
       uEmail === clean ||
       uEmail === normalizedChuskify ||
+      uEmail === normalizedLegacyIn ||
       uEmail === normalizedLegacy ||
       uName === clean
     );
@@ -919,6 +921,7 @@ async function startServer() {
     const rawUsernameInput = String(username || "").trim().toLowerCase();
     const derivedFromEmail = rawEmail.split("@")[0] || "";
     const cleanUsername = (rawUsernameInput || derivedFromEmail)
+      .replace(/@chuskify\.live$/, "")
       .replace(/@chuskify\.in$/, "")
       .replace(/@chaipecharcha\.in$/, "")
       .replace(/@idealy\.in$/, "")
@@ -936,7 +939,7 @@ async function startServer() {
       res.status(400).json({ error: "Password must be at least 6 characters." });
       return;
     }
-    const generatedEmail = `${cleanUsername}@chuskify.in`;
+    const generatedEmail = `${cleanUsername}@chuskify.live`;
     const existsHandle = store.db.users.find(
       (u) =>
         String(u.username || "").toLowerCase() === cleanUsername ||
@@ -1008,7 +1011,7 @@ async function startServer() {
       freeChaiCredits: 0,
       walletDiscount: 0,
       walletCoins: 0,
-      walletUpiId: `${cleanUsername}.wallet@chuskify.in`,
+      walletUpiId: `${cleanUsername}.wallet@chuskify.live`,
       loyaltyCardNumber,
       loyaltyCardExpiry,
       walletHistory: [],
@@ -1274,7 +1277,7 @@ async function startServer() {
     const { identifier, password } = req.body || {};
     const rawId = String(identifier || "").trim().toLowerCase();
     if (!rawId || !password) {
-      res.status(400).json({ error: "Email, username, or @chuskify.in ID and password are required." });
+      res.status(400).json({ error: "Email, username, or @chuskify.live ID and password are required." });
       return;
     }
     const user = findUserForEmailOtp(rawId);
@@ -1330,7 +1333,7 @@ async function startServer() {
     const rawId = String(identifier || "").trim().toLowerCase();
     const cleanPhone = String(phone || "").replace(/\D/g, "");
     if (!rawId || cleanPhone.length < 10 || !newPassword || String(newPassword).length < 6) {
-      res.status(400).json({ error: "Provide your email/@chuskify.in ID, registered phone, and a 6+ char password." });
+      res.status(400).json({ error: "Provide your email/@chuskify.live ID, registered phone, and a 6+ char password." });
       return;
     }
     const user = findUserForEmailOtp(rawId);
