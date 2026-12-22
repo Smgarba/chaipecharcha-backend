@@ -1,4 +1,5 @@
-import nodemailer from "nodemailer";
+// Chuskify — Server-side Email OTP Delivery via Brevo HTTPS API
+// Works on both Render Free & Paid plans (uses HTTPS port 443; no SMTP/nodemailer).
 
 const DEFAULT_EXPIRY_MINUTES = 5;
 const DEFAULT_COOLDOWN_SECONDS = 60;
@@ -37,21 +38,22 @@ function maskEmail(email) {
 }
 
 function getEmailProvider() {
-  const explicit = String(process.env.EMAIL_PROVIDER || "").trim().toLowerCase();
-  if (explicit === "brevo" || explicit === "gmail") return explicit;
-  if (process.env.BREVO_API_KEY && !process.env.SMTP_PASS) return "brevo";
-  return "gmail";
+  return "brevo";
+}
+
+function getBrevoCredentials() {
+  const apiKey = String(process.env.BREVO_API_KEY || "").trim();
+  const fromEmail = String(process.env.EMAIL_FROM || process.env.BREVO_SENDER_EMAIL || "").trim();
+  const fromName = String(process.env.EMAIL_FROM_NAME || process.env.BREVO_SENDER_NAME || "Chuskify").trim();
+  return { apiKey, fromEmail, fromName };
 }
 
 function getEmailConfigStatus() {
-  const provider = getEmailProvider();
-  if (provider === "brevo") {
-    const configured = Boolean(process.env.BREVO_API_KEY && (process.env.EMAIL_FROM || process.env.SMTP_USER));
-    return { provider, configured };
-  }
-  const user = String(process.env.SMTP_USER || "").trim();
-  const pass = String(process.env.SMTP_PASS || "").trim();
-  return { provider, configured: Boolean(user && pass) };
+  const { apiKey, fromEmail } = getBrevoCredentials();
+  return {
+    provider: "brevo",
+    configured: Boolean(apiKey && fromEmail)
+  };
 }
 
 function formatOtpForEmail(otp) {
@@ -62,7 +64,7 @@ function formatOtpForEmail(otp) {
 function buildOtpEmailContent({ name, otp, expiryMinutes }) {
   const safeName = escapeHtml(name || "there");
   const spacedOtp = escapeHtml(formatOtpForEmail(otp));
-  const brandName = escapeHtml(process.env.EMAIL_FROM_NAME || "CHUSKIFY");
+  const brandName = escapeHtml(process.env.EMAIL_FROM_NAME || process.env.BREVO_SENDER_NAME || "CHUSKIFY");
   const safeExpiry = escapeHtml(expiryMinutes);
 
   const subject = `${formatOtpForEmail(otp)} is your Chuskify verification code`;
@@ -70,7 +72,7 @@ function buildOtpEmailContent({ name, otp, expiryMinutes }) {
     `${process.env.EMAIL_FROM_NAME || "CHUSKIFY"} — Email Verification`,
     "",
     `Hi ${name || "there"},`,
-    "Welcome to Chuskify! Apna email verify karne ke liye neeche diya OTP enter karein:",
+    "Welcome to Chuskify (chuskify.live)! Apna email verify karne ke liye neeche diya OTP enter karein:",
     "",
     `OTP: ${formatOtpForEmail(otp)}`,
     `Valid for ${expiryMinutes} minutes.`,
@@ -94,9 +96,9 @@ function buildOtpEmailContent({ name, otp, expiryMinutes }) {
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:32px 16px;background-color:#F8FAFC;">
       <tr>
         <td align="center">
-          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:480px;background-color:#FFFFFF;border:1px solid #E2E8F0;border-radius:20px;overflow:hidden;box-shadow:0 10px 30px rgba(15,23,42,0.06);">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:480px;background-color:#FFFFFF;border:1px solid #E2E8F0;border-radius:20px;overflow:hidden;box-shadow:0 10px 30px rgba(6,35,28,0.08);">
             <tr>
-              <td style="background:#0F172A;padding:26px 28px;text-align:center;border-bottom:3px solid #00C885;">
+              <td style="background:linear-gradient(135deg,#06231C,#0F172A);padding:26px 28px;text-align:center;border-bottom:3px solid #00C885;">
                 ${safeLogoHtml}
                 <div style="font-size:11px;color:#6EE7B7;letter-spacing:0.12em;text-transform:uppercase;margin-top:8px;font-weight:600;">Email Verification</div>
               </td>
@@ -117,7 +119,8 @@ function buildOtpEmailContent({ name, otp, expiryMinutes }) {
                   Valid for ${safeExpiry} minutes
                 </p>
                 <p style="margin:24px 0 0 0;font-size:12px;line-height:1.5;color:#64748B;border-top:1px solid #F1F5F9;padding-top:18px;">
-                  Agar aapne account create nahi kiya hai, toh is email ko ignore karein.
+                  Agar aapne account create nahi kiya hai, toh is email ko ignore karein.<br />
+                  <span style="color:#94A3B8;">chuskify.live</span>
                 </p>
               </td>
             </tr>
@@ -131,62 +134,26 @@ function buildOtpEmailContent({ name, otp, expiryMinutes }) {
   return { subject, text, html };
 }
 
-let cachedSmtpTransport = null;
-let cachedSmtpKey = "";
-
-function getSmtpTransporter() {
-  const host = String(process.env.SMTP_HOST || "smtp.gmail.com").trim();
-  const port = Number(process.env.SMTP_PORT || 587);
-  const user = String(process.env.SMTP_USER || "").trim();
-  const pass = String(process.env.SMTP_PASS || "").trim();
-  const secure = String(process.env.SMTP_SECURE || "").toLowerCase() === "true" || port === 465;
-
-  const key = `${host}:${port}:${secure}:${user}`;
-  if (cachedSmtpTransport && cachedSmtpKey === key) return cachedSmtpTransport;
-
-  cachedSmtpTransport = nodemailer.createTransport({
-    host,
-    port,
-    secure,
-    auth: { user, pass },
-    connectionTimeout: 10000,
-    greetingTimeout: 10000,
-    socketTimeout: 15000
-  });
-  cachedSmtpKey = key;
-  return cachedSmtpTransport;
-}
-
-async function sendViaGmailSmtp({ to, subject, text, html }) {
-  const user = String(process.env.SMTP_USER || "").trim();
-  const pass = String(process.env.SMTP_PASS || "").trim();
-  if (!user || !pass) {
-    const err = new Error("Email service is not configured. Set SMTP_USER and SMTP_PASS (Google App Password) in backend environment variables.");
-    err.code = "EMAIL_NOT_CONFIGURED";
+export async function sendOtpEmail({ to, name, otp }) {
+  const cleanTo = String(to || "").trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanTo)) {
+    const err = new Error("Invalid recipient email address.");
+    err.code = "INVALID_EMAIL";
     throw err;
   }
-  const fromEmail = String(process.env.EMAIL_FROM || user).trim();
-  const fromName = String(process.env.EMAIL_FROM_NAME || "Chuskify").trim();
-  const transporter = getSmtpTransporter();
-  const info = await transporter.sendMail({
-    from: `"${fromName.replace(/"/g, "")}" <${fromEmail}>`,
-    to,
-    subject,
-    text,
-    html
-  });
-  return { delivered: true, provider: "gmail", messageId: info?.messageId || "" };
-}
 
-async function sendViaBrevoApi({ to, name, subject, text, html }) {
-  const apiKey = String(process.env.BREVO_API_KEY || "").trim();
-  const fromEmail = String(process.env.EMAIL_FROM || process.env.SMTP_USER || "").trim();
-  const fromName = String(process.env.EMAIL_FROM_NAME || "Chuskify").trim();
+  const { apiKey, fromEmail, fromName } = getBrevoCredentials();
   if (!apiKey || !fromEmail) {
-    const err = new Error("Brevo HTTPS API is not configured. Set BREVO_API_KEY and EMAIL_FROM in backend environment variables.");
+    const err = new Error(
+      "Brevo email service is not configured. Set BREVO_API_KEY and EMAIL_FROM in backend environment variables."
+    );
     err.code = "EMAIL_NOT_CONFIGURED";
     throw err;
   }
+
+  const { expiryMinutes } = getOtpPolicy();
+  const { subject, text, html } = buildOtpEmailContent({ name, otp, expiryMinutes });
+
   const resp = await fetch("https://api.brevo.com/v3/smtp/email", {
     method: "POST",
     headers: {
@@ -196,54 +163,23 @@ async function sendViaBrevoApi({ to, name, subject, text, html }) {
     },
     body: JSON.stringify({
       sender: { name: fromName, email: fromEmail },
-      to: [{ email: to, name: name || undefined }],
+      to: [{ email: cleanTo, name: name || undefined }],
       subject,
       textContent: text,
       htmlContent: html
     }),
     signal: AbortSignal.timeout(12000)
   });
+
   if (!resp.ok) {
     const errText = await resp.text().catch(() => "");
     const err = new Error(`Brevo API error (${resp.status}): ${errText.slice(0, 200)}`);
     err.code = "EMAIL_SEND_FAILED";
     throw err;
   }
+
   const data = await resp.json().catch(() => ({}));
   return { delivered: true, provider: "brevo", messageId: data?.messageId || "" };
-}
-
-export async function sendOtpEmail({ to, name, otp }) {
-  const cleanTo = String(to || "").trim().toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanTo)) {
-    const err = new Error("Invalid recipient email address.");
-    err.code = "INVALID_EMAIL";
-    throw err;
-  }
-  const { expiryMinutes } = getOtpPolicy();
-  const { subject, text, html } = buildOtpEmailContent({ name, otp, expiryMinutes });
-  const provider = getEmailProvider();
-
-  try {
-    if (provider === "brevo") {
-      return await sendViaBrevoApi({ to: cleanTo, name, subject, text, html });
-    }
-    return await sendViaGmailSmtp({ to: cleanTo, subject, text, html });
-  } catch (err) {
-    const isTimeoutOrBlocked =
-      err?.code === "ETIMEDOUT" ||
-      err?.code === "ESOCKET" ||
-      err?.code === "ECONNREFUSED" ||
-      /timeout|timed out|greeting never received|connection closed/i.test(String(err?.message || ""));
-    if (provider === "gmail" && isTimeoutOrBlocked) {
-      const wrapped = new Error(
-        "SMTP connection timed out. Render Free plans block outbound SMTP ports 465/587. Switch EMAIL_PROVIDER=brevo with BREVO_API_KEY (HTTPS) or upgrade Render to a Paid plan."
-      );
-      wrapped.code = "SMTP_BLOCKED_OR_TIMEOUT";
-      throw wrapped;
-    }
-    throw err;
-  }
 }
 
 export {
