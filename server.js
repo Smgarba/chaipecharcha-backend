@@ -400,10 +400,68 @@ function computeCouponDiscount(coupon, items, subtotal, userId, phone) {
   }
   return { valid: true, discount: Math.min(coupon.value, subtotal), cashbackCoins: 0 };
 }
+let isDraining = false;
+const INSTANCE_ID =
+  String(process.env.INSTANCE_ID || process.env.RENDER_INSTANCE_ID || process.env.HOSTNAME || "").trim() ||
+  `chk-${crypto.randomBytes(3).toString("hex")}`;
+const SERVER_REGION = String(process.env.SERVER_REGION || process.env.RENDER_REGION || "default").trim();
+
+function getClientIp(req) {
+  const cfIp = req.headers["cf-connecting-ip"];
+  if (typeof cfIp === "string" && cfIp.trim()) return cfIp.split(",")[0].trim();
+  const xff = req.headers["x-forwarded-for"];
+  if (typeof xff === "string" && xff.trim()) return xff.split(",")[0].trim();
+  return req.ip || req.socket?.remoteAddress || "unknown";
+}
+
+function createIpRateLimiter({ windowMs, maxRequests, keyPrefix }) {
+  const buckets = new Map();
+  const cleanup = setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of buckets.entries()) {
+      if (now >= v.resetAt) buckets.delete(k);
+    }
+  }, Math.min(windowMs, 60_000));
+  if (typeof cleanup.unref === "function") cleanup.unref();
+
+  return (req, res, next) => {
+    const ip = getClientIp(req);
+    const key = `${keyPrefix}:${ip}`;
+    const now = Date.now();
+    let entry = buckets.get(key);
+    if (!entry || now >= entry.resetAt) {
+      entry = { count: 0, resetAt: now + windowMs };
+      buckets.set(key, entry);
+    }
+    entry.count += 1;
+    res.setHeader("X-RateLimit-Limit", String(maxRequests));
+    res.setHeader("X-RateLimit-Remaining", String(Math.max(0, maxRequests - entry.count)));
+    if (entry.count > maxRequests) {
+      const retryAfter = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+      res.setHeader("Retry-After", String(retryAfter));
+      res.status(429).json({ error: "Too many requests. Please slow down and try again.", retryAfterSeconds: retryAfter });
+      return;
+    }
+    next();
+  };
+}
+
 async function startServer() {
   let dbReady = false;
   const app = express();
-  app.set("trust proxy", 1);
+  app.disable("x-powered-by");
+  const trustProxyHops = Number.parseInt(String(process.env.TRUST_PROXY_HOPS || ""), 10);
+  app.set("trust proxy", Number.isFinite(trustProxyHops) && trustProxyHops > 0 ? trustProxyHops : true);
+
+  // Load balancer identity & baseline security headers
+  app.use((req, res, next) => {
+    req.clientIp = getClientIp(req);
+    res.setHeader("X-Instance-Id", INSTANCE_ID);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    next();
+  });
+
   const normalizeOriginValue = (raw) => {
     if (typeof raw !== "string") return "";
     const cleaned = raw.trim().replace(/^["']+|["']+$/g, "").trim();
@@ -419,6 +477,8 @@ async function startServer() {
     return "";
   };
   const DEFAULT_FRONTEND_ORIGINS = [
+    "https://chuskify.live",
+    "https://www.chuskify.live",
     "https://chaipecharcha-kappa.vercel.app"
   ];
   const configuredOrigins = Array.from(
@@ -467,7 +527,7 @@ async function startServer() {
         res.setHeader("Access-Control-Allow-Origin", reqOrigin);
         res.setHeader("Access-Control-Allow-Credentials", "true");
         res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
-        res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,Accept,X-Requested-With");
+        res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,Accept,X-Requested-With,X-Request-Id");
         res.setHeader("Access-Control-Max-Age", "86400");
       } else if (!blockedOriginLogged.has(reqOrigin)) {
         blockedOriginLogged.add(reqOrigin);
@@ -484,18 +544,64 @@ async function startServer() {
     }
     next();
   });
-  app.get("/api/health", (_req, res) => {
-    res.json({
-      ok: true,
-      service: "chai-pe-charcha-itn-api",
+
+  // Cloudflare Load Balancer health & readiness probes (no-store, returns 503 while draining)
+  const sendHealthProbe = (_req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    const statusCode = isDraining ? 503 : 200;
+    res.status(statusCode).json({
+      ok: !isDraining,
+      status: isDraining ? "draining" : "healthy",
+      service: "chuskify-api",
       stack: "MERN",
       mode: BACKEND_ONLY ? "backend-only" : process.env.NODE_ENV || "development",
-      features: ["notifications", "music-library", "chai-club", "stories-v2", "ipp", "live-map"],
+      instanceId: INSTANCE_ID,
+      region: SERVER_REGION,
+      draining: isDraining,
+      features: ["notifications", "music-library", "chai-club", "stories-v2", "ipp", "live-map", "brevo-otp"],
       dbReady,
       db: getMongoStatus(),
       uptimeSec: Math.round(process.uptime()),
-      time: (/* @__PURE__ */ new Date()).toISOString()
+      time: new Date().toISOString()
     });
+  };
+  app.get("/health", sendHealthProbe);
+  app.get("/api/health", sendHealthProbe);
+  app.get("/ready", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    if (isDraining) {
+      res.status(503).json({ ready: false, status: "draining", instanceId: INSTANCE_ID });
+      return;
+    }
+    res.status(200).json({ ready: true, status: "ready", dbReady, instanceId: INSTANCE_ID });
+  });
+  app.get("/api/ready", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    if (isDraining) {
+      res.status(503).json({ ready: false, status: "draining", instanceId: INSTANCE_ID });
+      return;
+    }
+    res.status(200).json({ ready: true, status: "ready", dbReady, instanceId: INSTANCE_ID });
+  });
+
+  // CF-Connecting-IP aware rate limiting for API & Auth spikes
+  const apiRateLimiter = createIpRateLimiter({
+    windowMs: 60_000,
+    maxRequests: Math.max(60, Number(process.env.RATE_LIMIT_API_PER_MIN) || 240),
+    keyPrefix: "api"
+  });
+  const authRateLimiter = createIpRateLimiter({
+    windowMs: 60_000,
+    maxRequests: Math.max(10, Number(process.env.RATE_LIMIT_AUTH_PER_MIN) || 30),
+    keyPrefix: "auth"
+  });
+  app.use("/api/auth", authRateLimiter);
+  app.use("/api", (req, res, next) => {
+    if (req.path === "/health" || req.path === "/ready" || req.path.startsWith("/media/")) {
+      next();
+      return;
+    }
+    apiRateLimiter(req, res, next);
   });
   let lastApiBaseUrl = process.env.RENDER_EXTERNAL_URL ? process.env.RENDER_EXTERNAL_URL.replace(/\/+$/, "") : "";
   const getMediaBaseUrl = (req) => {
@@ -684,6 +790,9 @@ async function startServer() {
   app.use(attachUser);
   const server = http.createServer(app);
   const io = new SocketIOServer(server, {
+    transports: ["websocket", "polling"],
+    pingInterval: 25000,
+    pingTimeout: 20000,
     cors: {
       origin: (origin, callback) => {
         if (!origin || isOriginAllowed(origin, null)) {
@@ -810,15 +919,39 @@ async function startServer() {
       deliveryPartnerVehicleNumber: partner.vehicleNumber || order.deliveryPartnerVehicleNumber
     };
   };
+  const stripOrderSecretsForRider = (order) => {
+    if (!order) return order;
+    const { deliveryOtp, deliveryOtpAttempts, ...safeOrder } = order;
+    return safeOrder;
+  };
+  const generateUniqueDeliveryOtp = () => {
+    const activeOtps = new Set(
+      (store.db.orders || [])
+        .filter((o) => o && o.status !== "Delivered" && o.status !== "Cancelled" && o.deliveryOtp)
+        .map((o) => String(o.deliveryOtp))
+    );
+    let code = String(crypto.randomInt(1000, 10000));
+    for (let i = 0; i < 40 && activeOtps.has(code); i++) {
+      code = String(crypto.randomInt(1000, 10000));
+    }
+    return code;
+  };
   const emitOrderEvent = (eventName, order, includeDeliveryStage = false) => {
     if (!order) return;
-    const payload = { order: enrichOrderWithPartner(order) };
-    let targets = io.to("admin");
-    if (order.userId) targets = targets.to(`user:${order.userId}`);
-    if (order.deliveryPartnerId) targets = targets.to(`partner:${order.deliveryPartnerId}`);
-    targets.emit(eventName, payload);
+    const fullOrder = enrichOrderWithPartner(order);
+    const fullPayload = { order: fullOrder };
+    const riderPayload = { order: stripOrderSecretsForRider(fullOrder) };
+    let customerAdminTargets = io.to("admin");
+    if (order.userId) customerAdminTargets = customerAdminTargets.to(`user:${order.userId}`);
+    customerAdminTargets.emit(eventName, fullPayload);
     if (includeDeliveryStage) {
-      targets.emit("delivery:stage_updated", payload);
+      customerAdminTargets.emit("delivery:stage_updated", fullPayload);
+    }
+    if (order.deliveryPartnerId) {
+      io.to(`partner:${order.deliveryPartnerId}`).emit(eventName, riderPayload);
+      if (includeDeliveryStage) {
+        io.to(`partner:${order.deliveryPartnerId}`).emit("delivery:stage_updated", riderPayload);
+      }
     }
     emitOrdersUpdated(order.id);
   };
@@ -1704,6 +1837,9 @@ async function startServer() {
       paymentStatus: paymentMethod === "COD" ? "COD_Due" : "Pending",
       status: "New",
       deliveryStage: "Unassigned",
+      deliveryOtp: generateUniqueDeliveryOtp(),
+      deliveryOtpAttempts: 0,
+      deliveryOtpVerified: false,
       scheduledSlot: scheduledSlot ? String(scheduledSlot) : void 0,
       etaMins: 25,
       prepExtraMins: 0,
@@ -2680,7 +2816,10 @@ async function startServer() {
   app.get("/api/delivery/partners/:id/orders", (req, res) => {
     const partner = store.db.deliveryPartners.find((p) => p.id === req.params.id);
     if (!partner) return void res.status(404).json({ error: "Delivery partner not found." });
-    const orders = store.db.orders.filter((o) => o.deliveryPartnerId === partner.id).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    const orders = store.db.orders
+      .filter((o) => o.deliveryPartnerId === partner.id)
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .map(stripOrderSecretsForRider);
     res.json({
       partner,
       orders,
@@ -2744,6 +2883,40 @@ async function startServer() {
       order.deliveryStage = typedStage;
       if (typedStage === "PickedUp") order.status = "Out for Delivery";
       if (typedStage === "Delivered") {
+        // Strict in-app 4-digit customer Delivery OTP check
+        if (!/^\d{4}$/.test(String(order.deliveryOtp || ""))) {
+          order.deliveryOtp = generateUniqueDeliveryOtp();
+          order.deliveryOtpAttempts = 0;
+          order.deliveryOtpVerified = false;
+          store.save({ collections: ["orders"] });
+        }
+        const providedOtp = String(req.body?.deliveryOtp || "").replace(/\D/g, "").slice(0, 4);
+        if (providedOtp.length !== 4) {
+          return void res.status(400).json({
+            error: "Customer ke app se 4-digit Delivery OTP lekar enter karein.",
+            code: "DELIVERY_OTP_REQUIRED"
+          });
+        }
+        if (Number(order.deliveryOtpAttempts || 0) >= 8) {
+          return void res.status(403).json({
+            error: "Maximum wrong OTP attempts reached for this order. Please contact admin support.",
+            code: "DELIVERY_OTP_LOCKED"
+          });
+        }
+        const expectedBuf = Buffer.from(String(order.deliveryOtp), "utf8");
+        const providedBuf = Buffer.from(providedOtp, "utf8");
+        const otpMatches = expectedBuf.length === providedBuf.length && crypto.timingSafeEqual(expectedBuf, providedBuf);
+        if (!otpMatches) {
+          order.deliveryOtpAttempts = Number(order.deliveryOtpAttempts || 0) + 1;
+          store.save({ collections: ["orders"] });
+          const left = Math.max(0, 8 - order.deliveryOtpAttempts);
+          return void res.status(400).json({
+            error: `Galat Delivery OTP. Customer se sahi 4-digit code confirm karein (${left} tries left).`,
+            code: "DELIVERY_OTP_INVALID"
+          });
+        }
+        order.deliveryOtpVerified = true;
+        order.deliveryOtpVerifiedAt = nowIso;
         order.status = "Delivered";
         order.etaMins = 0;
         partner.activeOrderIds = partner.activeOrderIds.filter((id) => id !== order.id);
@@ -2805,7 +2978,146 @@ async function startServer() {
     store.save({ collections: ["orders", "deliveryPartners", "notifications", "auditLogs"] });
     io.emit("delivery:partners_updated", { partners: store.db.deliveryPartners });
     emitOrderEvent("order:updated", order, true);
-    res.json({ order: enrichOrderWithPartner(order), partner });
+    res.json({ order: stripOrderSecretsForRider(enrichOrderWithPartner(order)), partner });
+  });
+  app.post("/api/sip/audit", (req, res) => {
+    try {
+      if (!Array.isArray(store.db.sipAuditLogs)) store.db.sipAuditLogs = [];
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const command = String(body.command || "").trim().slice(0, 500);
+      const reply = String(body.reply || "").trim().slice(0, 800);
+      if (!command) return void res.status(400).json({ error: "command required" });
+      const rawOutcome = String(body.outcome || "").trim();
+      const lowerReply = reply.toLowerCase();
+      const autoUnrecognized =
+        body.intent === "unknown" ||
+        lowerReply.includes("samajh nahi aaya") ||
+        lowerReply.includes("didn't catch") ||
+        lowerReply.includes("didn't understand") ||
+        lowerReply.startsWith("sorry");
+      const outcome = ["answered", "unrecognized", "login_required"].includes(rawOutcome)
+        ? rawOutcome
+        : autoUnrecognized
+          ? "unrecognized"
+          : "answered";
+      const language = body.language === "en" ? "en" : "hinglish";
+      const nowIso = new Date().toISOString();
+      const dayKey = nowIso.slice(0, 10);
+      const authUser = req.authUser || null;
+      const entry = {
+        id: `sip_${crypto.randomUUID().slice(0, 8)}`,
+        userId: authUser ? authUser.id : null,
+        userKey: authUser ? authUser.id : "guest",
+        userName: authUser ? String(authUser.fullName || authUser.username || "Customer").slice(0, 80) : "Guest Visitor",
+        userEmail: authUser ? String(authUser.email || "").slice(0, 140) : "",
+        isLoggedIn: Boolean(authUser),
+        command,
+        reply,
+        language,
+        style: String(body.style || "normal").slice(0, 32),
+        intent: String(body.intent || "unknown").slice(0, 48),
+        source: body.source === "typed" ? "typed" : body.source === "wake" ? "wake" : "voice",
+        outcome,
+        timestamp: nowIso,
+        dayKey
+      };
+      store.db.sipAuditLogs.unshift(entry);
+      if (store.db.sipAuditLogs.length > 1000) {
+        store.db.sipAuditLogs = store.db.sipAuditLogs.slice(0, 1000);
+      }
+      store.save();
+      res.status(201).json({ ok: true, id: entry.id });
+    } catch (err) {
+      console.error("[SIP] audit log error:", err?.message || err);
+      res.status(500).json({ error: "Unable to record Sip audit." });
+    }
+  });
+  app.get("/api/admin/sip/analytics", requireAuth, requireAdmin, (_req, res) => {
+    const logs = Array.isArray(store.db.sipAuditLogs) ? store.db.sipAuditLogs : [];
+    const todayKey = new Date().toISOString().slice(0, 10);
+    const uniqueSet = new Set();
+    let todayCommands = 0;
+    let answered = 0;
+    let unrecognized = 0;
+    let loginRequired = 0;
+    const perDayMap = new Map();
+    const perUserMap = new Map();
+    const missedMap = new Map();
+
+    // Build last 14 days skeleton (oldest -> newest)
+    const dayWise = [];
+    for (let i = 13; i >= 0; i--) {
+      const dt = new Date(Date.now() - i * 24 * 60 * 60 * 1000);
+      const day = dt.toISOString().slice(0, 10);
+      const label = dt.toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
+      const bucket = { day, label, total: 0, answered: 0, unrecognized: 0, loginRequired: 0 };
+      perDayMap.set(day, bucket);
+      dayWise.push(bucket);
+    }
+
+    for (const entry of logs) {
+      const uKey = String(entry.userKey || entry.userId || "guest");
+      uniqueSet.add(uKey);
+      const dKey = String(entry.dayKey || String(entry.timestamp || "").slice(0, 10));
+      if (dKey === todayKey) todayCommands += 1;
+      if (entry.outcome === "unrecognized") unrecognized += 1;
+      else if (entry.outcome === "login_required") loginRequired += 1;
+      else answered += 1;
+
+      const dayBucket = perDayMap.get(dKey);
+      if (dayBucket) {
+        dayBucket.total += 1;
+        if (entry.outcome === "unrecognized") dayBucket.unrecognized += 1;
+        else if (entry.outcome === "login_required") dayBucket.loginRequired += 1;
+        else dayBucket.answered += 1;
+      }
+
+      if (!perUserMap.has(uKey)) {
+        perUserMap.set(uKey, {
+          userKey: uKey,
+          userName: entry.userName || "Guest Visitor",
+          userEmail: entry.userEmail || "",
+          isLoggedIn: Boolean(entry.isLoggedIn),
+          total: 0,
+          answered: 0,
+          unrecognized: 0,
+          loginRequired: 0,
+          lastUsedAt: entry.timestamp
+        });
+      }
+      const uRow = perUserMap.get(uKey);
+      uRow.total += 1;
+      if (entry.outcome === "unrecognized") uRow.unrecognized += 1;
+      else if (entry.outcome === "login_required") uRow.loginRequired += 1;
+      else uRow.answered += 1;
+      if (entry.timestamp && entry.timestamp > (uRow.lastUsedAt || "")) {
+        uRow.lastUsedAt = entry.timestamp;
+      }
+
+      if (entry.outcome === "unrecognized") {
+        const normCmd = String(entry.command || "").trim().toLowerCase();
+        if (normCmd) {
+          const prev = missedMap.get(normCmd) || { command: entry.command, count: 0, sampleReply: entry.reply || "", language: entry.language || "hinglish" };
+          prev.count += 1;
+          missedMap.set(normCmd, prev);
+        }
+      }
+    }
+
+    res.json({
+      totals: {
+        totalCommands: logs.length,
+        todayCommands,
+        uniqueUsers: uniqueSet.size,
+        answered,
+        unrecognized,
+        loginRequired
+      },
+      dayWise,
+      perUser: Array.from(perUserMap.values()).sort((a, b) => b.total - a.total).slice(0, 50),
+      missedCommands: Array.from(missedMap.values()).sort((a, b) => b.count - a.count).slice(0, 30),
+      recentLogs: logs.slice(0, 200)
+    });
   });
   app.get("/api/admin/overview", requireAuth, requireAdmin, (req, res) => {
     const baseUrl = getMediaBaseUrl(req);
@@ -2965,15 +3277,21 @@ async function startServer() {
   app.patch("/api/admin/slides/:id", requireAuth, requireAdmin, (req, res) => {
     const slide = store.db.heroSlides.find((s) => s.id === req.params.id);
     if (!slide) return void res.status(404).json({ error: "Slide not found." });
-    if (typeof req.body?.title === "string") slide.title = req.body.title.trim();
+    if (typeof req.body?.title === "string" && req.body.title.trim()) slide.title = req.body.title.trim();
     if (typeof req.body?.subtitle === "string") slide.subtitle = req.body.subtitle.trim();
+    if (typeof req.body?.badgeText === "string") slide.badgeText = req.body.badgeText.trim();
+    if (typeof req.body?.ctaLabel === "string" && req.body.ctaLabel.trim()) slide.ctaLabel = req.body.ctaLabel.trim();
+    if (typeof req.body?.ctaRoute === "string" && req.body.ctaRoute.trim()) slide.ctaRoute = req.body.ctaRoute.trim();
+    if (typeof req.body?.visualTheme === "string" && req.body.visualTheme.trim()) slide.visualTheme = req.body.visualTheme.trim();
+    if (Number.isFinite(Number(req.body?.sortOrder))) slide.sortOrder = Math.max(1, Math.floor(Number(req.body.sortOrder)));
     if (typeof req.body?.active === "boolean") slide.active = req.body.active;
     if (typeof req.body?.imageUrl === "string" && !isSelfMediaUrl(req.body.imageUrl)) {
       slide.imageUrl = req.body.imageUrl;
     }
+    recordAudit(req.authUser, "SLIDE_UPDATED", slide.title, `Updated hero slide (active=${slide.active}, order=${slide.sortOrder})`);
     store.save();
     const baseUrl = getMediaBaseUrl(req);
-    io.emit("slides:updated", { heroSlides: store.db.heroSlides.filter((s) => s.active).map((s) => toClientSlide(s, baseUrl)) });
+    io.emit("slides:updated", { heroSlides: store.db.heroSlides.slice().sort((a, b) => a.sortOrder - b.sortOrder).filter((s) => s.active).map((s) => toClientSlide(s, baseUrl)) });
     res.json({ slide: toClientSlide(slide, baseUrl) });
   });
   app.delete("/api/admin/slides/:id", requireAuth, requireAdmin, (req, res) => {
@@ -4806,32 +5124,45 @@ async function startServer() {
     const lines = [
       "User-agent: *",
       "Allow: /",
+      "Allow: /menu",
       "Allow: /community",
       "Allow: /indore/",
       "Allow: /orders",
+      "Allow: /terms",
       "Allow: /refund-policy",
+      "Allow: /registrations",
+      "Allow: /influencer-partnership",
+      "Allow: /ipptermsandcondition",
+      "Allow: /ipp/apply",
       "Disallow: /admin",
       "Disallow: /admin/login",
       "Disallow: /delivery-partner",
+      "Disallow: /ipp/login",
+      "Disallow: /ipp/dashboard",
       "Disallow: /api/",
       "",
       `Sitemap: ${baseUrl}/sitemap.xml`
     ];
-    res.type("text/plain").send(`${lines.join("\n")}
-`);
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.type("text/plain").send(`${lines.join("\n")}\n`);
   });
   app.get("/sitemap.xml", (req, res) => {
     const baseUrl = resolveSiteBaseUrl(req);
-    const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+    const today = new Date().toISOString().slice(0, 10);
     const urls = [
       { loc: `${baseUrl}/`, changefreq: "daily", priority: "1.0" },
       { loc: `${baseUrl}/menu`, changefreq: "daily", priority: "0.95" },
-      { loc: `${baseUrl}/community`, changefreq: "daily", priority: "0.95" },
+      { loc: `${baseUrl}/community`, changefreq: "daily", priority: "0.9" },
       { loc: `${baseUrl}/indore/vijay-nagar`, changefreq: "weekly", priority: "0.85" },
       { loc: `${baseUrl}/indore/bhawarkuan`, changefreq: "weekly", priority: "0.85" },
       { loc: `${baseUrl}/indore/sarafa`, changefreq: "weekly", priority: "0.85" },
+      { loc: `${baseUrl}/influencer-partnership`, changefreq: "weekly", priority: "0.85" },
+      { loc: `${baseUrl}/ipp/apply`, changefreq: "monthly", priority: "0.7" },
       { loc: `${baseUrl}/orders`, changefreq: "weekly", priority: "0.6" },
-      { loc: `${baseUrl}/refund-policy`, changefreq: "monthly", priority: "0.5" }
+      { loc: `${baseUrl}/terms`, changefreq: "monthly", priority: "0.6" },
+      { loc: `${baseUrl}/refund-policy`, changefreq: "monthly", priority: "0.55" },
+      { loc: `${baseUrl}/registrations`, changefreq: "monthly", priority: "0.55" },
+      { loc: `${baseUrl}/ipptermsandcondition`, changefreq: "monthly", priority: "0.5" }
     ];
     const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
@@ -4845,6 +5176,7 @@ ${urls.map(
     ).join("\n")}
 </urlset>
 `;
+    res.setHeader("Cache-Control", "public, max-age=3600");
     res.type("application/xml").send(xml);
   });
   app.use("/api", (_req, res) => {
@@ -4855,12 +5187,13 @@ ${urls.map(
   if (BACKEND_ONLY || (process.env.NODE_ENV === "production" && !hasBuiltFrontend)) {
     app.get("/", (_req, res) => {
       res.json({
-        ok: true,
+        ok: !isDraining,
         mode: "backend-only",
         stack: "MERN",
+        instanceId: INSTANCE_ID,
         dbReady,
         db: getMongoStatus(),
-        service: "chai-pe-charcha-itn-api"
+        service: "chuskify-api"
       });
     });
   } else if (process.env.NODE_ENV !== "production") {
@@ -4875,8 +5208,20 @@ ${urls.map(
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(distDir));
-    app.get("*", (_req, res) => res.sendFile(path.join(distDir, "index.html")));
+    app.use(express.static(distDir, {
+      maxAge: "7d",
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith(".html")) {
+          res.setHeader("Cache-Control", "no-cache");
+        } else if (/[.-][a-f0-9]{8,}\./i.test(path.basename(filePath)) || filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        }
+      }
+    }));
+    app.get("*", (_req, res) => {
+      res.setHeader("Cache-Control", "no-cache");
+      res.sendFile(path.join(distDir, "index.html"));
+    });
   }
   app.use((err, _req, res, _next) => {
     if (err && (err.type === "entity.too.large" || err.status === 413)) {
@@ -4894,7 +5239,7 @@ ${urls.map(
   });
   server.listen(PORT, "0.0.0.0", () => {
     console.log(
-      `Chuskify ${BACKEND_ONLY ? "API backend" : "server"} listening on http://0.0.0.0:${PORT}`
+      `Chuskify ${BACKEND_ONLY ? "API backend" : "server"} listening on http://0.0.0.0:${PORT} (instance=${INSTANCE_ID})`
     );
     store
       .initDatabase()
@@ -4906,15 +5251,32 @@ ${urls.map(
         console.warn("[MERN DB] Background init warning:", err instanceof Error ? err.message : err);
       });
   });
+
+  // Zero-downtime graceful shutdown for Cloudflare Load Balancer pool draining
+  const gracefulShutdown = (signal) => {
+    if (isDraining) return;
+    isDraining = true;
+    console.log(`[LB] Received ${signal} — draining instance ${INSTANCE_ID}...`);
+    const forceTimer = setTimeout(() => {
+      store.flush().finally(() => process.exit(0));
+    }, 8000);
+    if (typeof forceTimer.unref === "function") forceTimer.unref();
+    io.close(() => {
+      server.close(() => {
+        store.flush().finally(() => {
+          clearTimeout(forceTimer);
+          process.exit(0);
+        });
+      });
+    });
+  };
+  for (const sig of ["SIGTERM", "SIGINT"]) {
+    process.on(sig, () => gracefulShutdown(sig));
+  }
 }
 process.on("unhandledRejection", (reason) => {
   console.error("[UnhandledRejection]", reason instanceof Error ? reason.message : reason);
 });
-for (const sig of ["SIGTERM", "SIGINT"]) {
-  process.on(sig, () => {
-    store.flush().finally(() => process.exit(0));
-  });
-}
 startServer().catch((err) => {
   console.error("Fatal server startup error:", err);
   process.exit(1);
