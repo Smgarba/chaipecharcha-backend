@@ -110,6 +110,16 @@ const FESTIVAL_PRESETS = {
     buttonVariant: "frost-glass",
     motifLabel: "Pine Green \xB7 Holly Crimson \xB7 Snow Gold"
   },
+  newyear2027: {
+    presetKey: "newyear2027",
+    name: "Happy New Year 2027 Gala",
+    taglineBanner: "Welcome 2027! Midnight Champagne Gold, Starlight Vibes & Hot Kulhad Chai",
+    greetingText: "Cheers to New Year 2027 \u2014 Fresh Goals, Bold Sips & Late-Night Hustle",
+    accentTone: "newyear2027",
+    surfaceMode: "night-tapri",
+    buttonVariant: "royal-bevel",
+    motifLabel: "Midnight Navy \xB7 Champagne Gold \xB7 Starlight Mint"
+  },
   diwali: {
     presetKey: "diwali",
     name: "Diwali Royal Gold & Diyas",
@@ -1809,6 +1819,9 @@ function normalizeDatabaseState(parsed) {
   for (const ch of parsed.challenges || []) {
     if (!ch.status) ch.status = "Active";
   }
+  if (!Array.isArray(parsed.sipAuditLogs)) parsed.sipAuditLogs = [];
+  if (!Array.isArray(parsed.ippEmailOtps)) parsed.ippEmailOtps = [];
+  const usedActiveOtps = /* @__PURE__ */ new Set();
   for (const o of parsed.orders || []) {
     if (typeof o.kitchenDispatched !== "boolean") {
       o.kitchenDispatched = o.status === "Ready" || o.status === "Out for Delivery" || o.status === "Delivered";
@@ -1817,6 +1830,19 @@ function normalizeDatabaseState(parsed) {
     if (!Array.isArray(o.adminMessages)) o.adminMessages = [];
     if (typeof o.prepExtraMins !== "number") o.prepExtraMins = 0;
     if (typeof o.etaMins !== "number") o.etaMins = 25;
+    if (typeof o.deliveryOtpAttempts !== "number") o.deliveryOtpAttempts = 0;
+    if (o.status !== "Delivered" && o.status !== "Cancelled") {
+      const existingOtp = typeof o.deliveryOtp === "string" ? o.deliveryOtp.trim() : "";
+      if (!/^\d{4}$/.test(existingOtp) || usedActiveOtps.has(existingOtp)) {
+        let code = String(crypto.randomInt(1000, 10000));
+        for (let attempt = 0; attempt < 25 && usedActiveOtps.has(code); attempt++) {
+          code = String(crypto.randomInt(1000, 10000));
+        }
+        o.deliveryOtp = code;
+        o.deliveryOtpVerified = false;
+      }
+      usedActiveOtps.add(o.deliveryOtp);
+    }
   }
   if (!parsed.storeSettings.upiVpa) {
     parsed.storeSettings.upiVpa = process.env.ADMIN_UPI_VPA || "indori.teanight@upi";
