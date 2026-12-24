@@ -56,8 +56,146 @@ function findNearestIndoreArea(lat, lng) {
   return best.area;
 }
 
+const TRAFFIC_SOURCE_LABELS = {
+  qr_scan: "QR Code Scan",
+  instagram: "Instagram",
+  direct: "Direct / Website Search",
+  google_search: "Google / Web Search",
+  whatsapp: "WhatsApp",
+  facebook: "Facebook",
+  youtube: "YouTube",
+  referral_link: "Referral Link"
+};
+
+const DEFAULT_TRAFFIC_LINKS = [
+  {
+    id: "tlnk_qr_main",
+    name: "Main Store & Table QR Code",
+    code: "QRMAIN",
+    channel: "qr_scan",
+    targetPath: "/",
+    clicks: 0,
+    uniqueSessions: 0,
+    createdAt: "2026-12-01T00:00:00.000Z"
+  },
+  {
+    id: "tlnk_ig_bio",
+    name: "Instagram Bio & Stories",
+    code: "IGBIO",
+    channel: "instagram",
+    targetPath: "/",
+    clicks: 0,
+    uniqueSessions: 0,
+    createdAt: "2026-12-01T00:00:00.000Z"
+  },
+  {
+    id: "tlnk_wa_share",
+    name: "WhatsApp Broadcast / Share",
+    code: "WASHARE",
+    channel: "whatsapp",
+    targetPath: "/",
+    clicks: 0,
+    uniqueSessions: 0,
+    createdAt: "2026-12-01T00:00:00.000Z"
+  },
+  {
+    id: "tlnk_yt_desc",
+    name: "YouTube Description Link",
+    code: "YTDESC",
+    channel: "youtube",
+    targetPath: "/",
+    clicks: 0,
+    uniqueSessions: 0,
+    createdAt: "2026-12-01T00:00:00.000Z"
+  },
+  {
+    id: "tlnk_direct_main",
+    name: "Direct Website Share",
+    code: "DIRECT",
+    channel: "direct",
+    targetPath: "/",
+    clicks: 0,
+    uniqueSessions: 0,
+    createdAt: "2026-12-01T00:00:00.000Z"
+  }
+];
+
 function ensureVisitorStore() {
   if (!Array.isArray(store.db.visitorEvents)) store.db.visitorEvents = [];
+  if (!Array.isArray(store.db.trafficEvents)) store.db.trafficEvents = [];
+  if (!Array.isArray(store.db.trafficLinks) || store.db.trafficLinks.length === 0) {
+    store.db.trafficLinks = DEFAULT_TRAFFIC_LINKS.map((l) => ({ ...l }));
+  }
+}
+
+function classifyTrafficSource({ src, utmSource, utmMedium, refCode, qrFlag, referrer, ua }) {
+  const s = String(src || "").trim().toLowerCase();
+  const uSrc = String(utmSource || "").trim().toLowerCase();
+  const uMed = String(utmMedium || "").trim().toLowerCase();
+  const code = String(refCode || "").trim().toUpperCase();
+  const ref = String(referrer || "").trim().toLowerCase();
+  const agent = String(ua || "").toLowerCase();
+
+  // 1. Check explicit tracked link code first
+  if (code && Array.isArray(store.db.trafficLinks)) {
+    const matchedLink = store.db.trafficLinks.find((l) => String(l.code || "").toUpperCase() === code);
+    if (matchedLink && TRAFFIC_SOURCE_LABELS[matchedLink.channel]) {
+      return matchedLink.channel;
+    }
+  }
+
+  // 2. QR Scan indicators
+  if (qrFlag === true || qrFlag === "1" || qrFlag === "true" || s === "qr" || s === "qr_scan" || uMed === "qr" || uSrc === "qr" || code.startsWith("QR")) {
+    return "qr_scan";
+  }
+
+  // 3. Explicit query params
+  const hint = `${s} ${uSrc}`;
+  if (/\b(instagram|insta|ig)\b/.test(hint)) return "instagram";
+  if (/\b(whatsapp|wa)\b/.test(hint)) return "whatsapp";
+  if (/\b(youtube|yt|youtu)\b/.test(hint)) return "youtube";
+  if (/\b(facebook|fb)\b/.test(hint)) return "facebook";
+  if (/\b(google|search|bing|duckduckgo)\b/.test(hint)) return "google_search";
+  if (/\b(direct|web|typed)\b/.test(hint)) return "direct";
+  if (code && code !== "DIRECT") return "referral_link";
+
+  // 4. Instagram / Facebook in-app browser User-Agent detection (super reliable when IG strips referrer!)
+  if (agent.includes("instagram")) return "instagram";
+  if (agent.includes("fban") || agent.includes("fbav") || agent.includes("fb_iab")) return "facebook";
+
+  // 5. Referrer hostname classification
+  if (ref) {
+    if (ref.includes("instagram.com") || ref.includes("l.instagram.")) return "instagram";
+    if (ref.includes("whatsapp.com") || ref.includes("wa.me")) return "whatsapp";
+    if (ref.includes("youtube.com") || ref.includes("youtu.be")) return "youtube";
+    if (ref.includes("facebook.com") || ref.includes("fb.com") || ref.includes("l.facebook.")) return "facebook";
+    if (ref.includes("google.") || ref.includes("bing.") || ref.includes("duckduckgo.") || ref.includes("yahoo.")) return "google_search";
+    const isSelf =
+      ref.includes("chuskify.live") ||
+      ref.includes("chuskify.in") ||
+      ref.includes("chaipecharcha") ||
+      ref.includes("localhost") ||
+      ref.includes("127.0.0.1") ||
+      ref.includes(".run.app") ||
+      ref.includes(".vercel.app");
+    if (!isSelf) return "referral_link";
+  }
+
+  return "direct";
+}
+
+function sanitizeSafeTargetPath(raw) {
+  const clean = String(raw || "/").trim().slice(0, 160);
+  if (!clean || !clean.startsWith("/") || clean.startsWith("//")) return "/";
+  return clean;
+}
+
+function sanitizeLinkCode(raw) {
+  return String(raw || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, "")
+    .slice(0, 28);
 }
 
 function detectDevice(ua = "") {
@@ -122,6 +260,23 @@ function registerVisitorRoutes(app, io, { requireAuth, requireAdmin }) {
       const path = String(body.path || "/").slice(0, 140);
       const areaMeta = inferAreaFromRequest(req, body.area, req.authUser);
 
+      // Classify traffic source (QR Scan, Instagram, Direct, Google Search, WhatsApp, etc.)
+      const refCode = sanitizeLinkCode(body.refCode);
+      const srcParam = String(body.source || "").trim().slice(0, 40);
+      const utmSource = String(body.utmSource || "").trim().slice(0, 60);
+      const utmMedium = String(body.utmMedium || "").trim().slice(0, 60);
+      const utmCampaign = String(body.utmCampaign || "").trim().slice(0, 80);
+      const referrer = String(body.referrer || req.headers.referer || "").trim().slice(0, 300);
+      const detectedSource = classifyTrafficSource({
+        src: srcParam,
+        utmSource,
+        utmMedium,
+        refCode,
+        qrFlag: body.qr,
+        referrer,
+        ua
+      });
+
       // Only accept exact GPS coords when user explicitly granted browser geolocation permission
       let lat = areaMeta.lat;
       let lng = areaMeta.lng;
@@ -141,7 +296,9 @@ function registerVisitorRoutes(app, io, { requireAuth, requireAdmin }) {
       }
 
       const nowIso = new Date().toISOString();
+      const dayKey = nowIso.slice(0, 10);
       const existing = store.db.visitorEvents.find((v) => v.sessionId === sessionId);
+      const isNewSession = !existing;
       if (existing) {
         existing.path = path;
         existing.area = areaMeta.area;
@@ -152,6 +309,10 @@ function registerVisitorRoutes(app, io, { requireAuth, requireAdmin }) {
         existing.browser = detectBrowser(ua);
         existing.visits = (existing.visits || 1) + 1;
         existing.lastSeenAt = nowIso;
+        if (!existing.trafficSource || (existing.trafficSource === "direct" && detectedSource !== "direct")) {
+          existing.trafficSource = detectedSource;
+        }
+        if (refCode && !existing.refCode) existing.refCode = refCode;
         if (req.authUser) {
           existing.userId = req.authUser.id;
           existing.userName = req.authUser.fullName;
@@ -171,27 +332,233 @@ function registerVisitorRoutes(app, io, { requireAuth, requireAdmin }) {
           locationSource,
           device: detectDevice(ua),
           browser: detectBrowser(ua),
+          trafficSource: detectedSource,
+          refCode: refCode || "",
+          utmCampaign: utmCampaign || "",
+          referrer: referrer || "",
           visits: 1,
           firstSeenAt: nowIso,
           lastSeenAt: nowIso
         });
       }
 
+      // Record per-session-per-day traffic source event (prevents 60s heartbeat inflation!)
+      const effectiveSource = existing?.trafficSource || detectedSource;
+      const shouldLogTraffic =
+        body.isLanding === true ||
+        isNewSession ||
+        !store.db.trafficEvents.some(
+          (t) => t.sessionId === sessionId && t.dayKey === dayKey && t.source === detectedSource && (t.refCode || "") === (refCode || "")
+        );
+      if (shouldLogTraffic) {
+        const duplicateRecent = store.db.trafficEvents.some(
+          (t) =>
+            t.sessionId === sessionId &&
+            t.dayKey === dayKey &&
+            t.source === detectedSource &&
+            (t.refCode || "") === (refCode || "")
+        );
+        if (!duplicateRecent) {
+          store.db.trafficEvents.unshift({
+            id: `trf_${crypto.randomUUID().slice(0, 8)}`,
+            sessionId,
+            source: detectedSource,
+            refCode: refCode || "",
+            utmCampaign: utmCampaign || "",
+            referrer: referrer || "",
+            path,
+            area: areaMeta.area,
+            device: detectDevice(ua),
+            userId: req.authUser?.id || null,
+            dayKey,
+            timestamp: nowIso
+          });
+          if (store.db.trafficEvents.length > 5000) {
+            store.db.trafficEvents = store.db.trafficEvents.slice(0, 5000);
+          }
+          if (refCode) {
+            const matchedLink = store.db.trafficLinks.find((l) => String(l.code || "").toUpperCase() === refCode);
+            if (matchedLink) {
+              matchedLink.clicks = (matchedLink.clicks || 0) + 1;
+              if (isNewSession) matchedLink.uniqueSessions = (matchedLink.uniqueSessions || 0) + 1;
+              matchedLink.lastClickAt = nowIso;
+            }
+          }
+        }
+      }
+
       if (store.db.visitorEvents.length > 1500) {
         store.db.visitorEvents = store.db.visitorEvents.slice(0, 1500);
       }
-      store.save({ collections: ["visitorEvents"] });
+      store.save();
 
       if (io) {
         const activeCutoff = Date.now() - 5 * 60 * 1000;
         const activeVisitors = store.db.visitorEvents.filter((v) => new Date(v.lastSeenAt).getTime() >= activeCutoff).length;
-        io.to("admin").emit("analytics:live", { activeVisitors, area: areaMeta.area, at: Date.now() });
+        io.to("admin").emit("analytics:live", { activeVisitors, area: areaMeta.area, source: effectiveSource, at: Date.now() });
       }
-      res.json({ ok: true, area: areaMeta.area, locationSource });
+      res.json({ ok: true, area: areaMeta.area, source: effectiveSource, locationSource });
     } catch (err) {
       console.error("[Analytics] ping error:", err);
       res.status(500).json({ error: "Could not record visitor update." });
     }
+  });
+
+  // Admin Traffic Source Analytics (QR Scan, Instagram, Direct, Google Search, WhatsApp, etc.) + Referral Links
+  app.get("/api/admin/analytics/sources", requireAuth, requireAdmin, (req, res) => {
+    try {
+      ensureVisitorStore();
+      const range = String(req.query.range || "30d").toLowerCase();
+      const days = range === "today" ? 1 : range === "7d" ? 7 : range === "90d" ? 90 : 30;
+      const cutoffMs = Date.now() - days * 86400000;
+      const todayKey = new Date().toISOString().slice(0, 10);
+
+      const allEvents = store.db.trafficEvents || [];
+      const events = allEvents.filter((e) => new Date(e.timestamp).getTime() >= cutoffMs);
+
+      const counts = {
+        qr_scan: 0,
+        instagram: 0,
+        direct: 0,
+        google_search: 0,
+        whatsapp: 0,
+        facebook: 0,
+        youtube: 0,
+        referral_link: 0
+      };
+      const uniqueSessions = new Set();
+      let todayVisits = 0;
+      const perDayMap = new Map();
+      const linkStatsMap = new Map();
+
+      const chartDays = Math.min(14, Math.max(7, days));
+      const dayWise = [];
+      for (let i = chartDays - 1; i >= 0; i--) {
+        const dt = new Date(Date.now() - i * 86400000);
+        const day = dt.toISOString().slice(0, 10);
+        const label = dt.toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
+        const bucket = { day, label, total: 0, qr_scan: 0, instagram: 0, direct: 0, other: 0 };
+        perDayMap.set(day, bucket);
+        dayWise.push(bucket);
+      }
+
+      for (const ev of events) {
+        const src = TRAFFIC_SOURCE_LABELS[ev.source] ? ev.source : "direct";
+        counts[src] = (counts[src] || 0) + 1;
+        if (ev.sessionId) uniqueSessions.add(ev.sessionId);
+        const dKey = ev.dayKey || String(ev.timestamp || "").slice(0, 10);
+        if (dKey === todayKey) todayVisits += 1;
+
+        const bucket = perDayMap.get(dKey);
+        if (bucket) {
+          bucket.total += 1;
+          if (src === "qr_scan") bucket.qr_scan += 1;
+          else if (src === "instagram") bucket.instagram += 1;
+          else if (src === "direct") bucket.direct += 1;
+          else bucket.other += 1;
+        }
+
+        if (ev.refCode) {
+          const code = String(ev.refCode).toUpperCase();
+          const cur = linkStatsMap.get(code) || { visits: 0, sessions: new Set() };
+          cur.visits += 1;
+          if (ev.sessionId) cur.sessions.add(ev.sessionId);
+          linkStatsMap.set(code, cur);
+        }
+      }
+
+      const totalVisits = events.length;
+      const breakdown = Object.entries(TRAFFIC_SOURCE_LABELS)
+        .map(([key, label]) => ({
+          key,
+          label,
+          count: counts[key] || 0,
+          sharePct: totalVisits > 0 ? Number((((counts[key] || 0) / totalVisits) * 100).toFixed(1)) : 0
+        }))
+        .sort((a, b) => b.count - a.count);
+
+      const links = (store.db.trafficLinks || []).map((l) => {
+        const st = linkStatsMap.get(String(l.code || "").toUpperCase());
+        return {
+          ...l,
+          rangeVisits: st ? st.visits : 0,
+          rangeUnique: st ? st.sessions.size : 0
+        };
+      });
+
+      res.json({
+        range,
+        summary: {
+          totalVisits,
+          uniqueVisitors: uniqueSessions.size,
+          todayVisits,
+          qrScans: counts.qr_scan || 0,
+          instagramVisits: counts.instagram || 0,
+          directVisits: counts.direct || 0,
+          googleVisits: counts.google_search || 0,
+          whatsappVisits: counts.whatsapp || 0,
+          youtubeVisits: counts.youtube || 0,
+          facebookVisits: counts.facebook || 0,
+          referralVisits: counts.referral_link || 0
+        },
+        breakdown,
+        dayWise,
+        links,
+        recentEvents: events.slice(0, 80).map((e) => ({
+          ...e,
+          sourceLabel: TRAFFIC_SOURCE_LABELS[e.source] || "Direct / Website Search"
+        }))
+      });
+    } catch (err) {
+      console.error("[Analytics] sources error:", err);
+      res.status(500).json({ error: "Could not load traffic source analytics." });
+    }
+  });
+
+  // Admin: Create trackable referral / QR campaign link
+  app.post("/api/admin/analytics/links", requireAuth, requireAdmin, (req, res) => {
+    try {
+      ensureVisitorStore();
+      const name = String(req.body?.name || "").trim().slice(0, 80);
+      const channel = TRAFFIC_SOURCE_LABELS[req.body?.channel] ? req.body.channel : "referral_link";
+      const targetPath = sanitizeSafeTargetPath(req.body?.targetPath);
+      const rawCode = sanitizeLinkCode(req.body?.code || name.slice(0, 10));
+      const code = rawCode || `REF${crypto.randomInt(100, 999)}`;
+
+      if (!name) return void res.status(400).json({ error: "Link name is required." });
+      if (store.db.trafficLinks.some((l) => String(l.code || "").toUpperCase() === code)) {
+        return void res.status(409).json({ error: `Code "${code}" already exists. Choose a different code.` });
+      }
+
+      const link = {
+        id: `tlnk_${crypto.randomUUID().slice(0, 8)}`,
+        name,
+        code,
+        channel,
+        targetPath,
+        clicks: 0,
+        uniqueSessions: 0,
+        createdAt: new Date().toISOString()
+      };
+      store.db.trafficLinks.unshift(link);
+      store.save();
+      res.status(201).json({ link });
+    } catch (err) {
+      console.error("[Analytics] create link error:", err);
+      res.status(500).json({ error: "Could not create tracking link." });
+    }
+  });
+
+  // Admin: Delete custom tracking link
+  app.delete("/api/admin/analytics/links/:id", requireAuth, requireAdmin, (req, res) => {
+    ensureVisitorStore();
+    const before = store.db.trafficLinks.length;
+    store.db.trafficLinks = store.db.trafficLinks.filter((l) => l.id !== req.params.id);
+    if (store.db.trafficLinks.length === before) {
+      return void res.status(404).json({ error: "Tracking link not found." });
+    }
+    store.save();
+    res.json({ ok: true });
   });
 
   // Admin Live Visitors, Area-wise Orders & Free Map Data
