@@ -120,12 +120,75 @@ const DEFAULT_TRAFFIC_LINKS = [
   }
 ];
 
+const recentScanHits = new Map();
+
 function ensureVisitorStore() {
   if (!Array.isArray(store.db.visitorEvents)) store.db.visitorEvents = [];
   if (!Array.isArray(store.db.trafficEvents)) store.db.trafficEvents = [];
+  if (!Array.isArray(store.db.trafficRegistrations)) store.db.trafficRegistrations = [];
   if (!Array.isArray(store.db.trafficLinks) || store.db.trafficLinks.length === 0) {
-    store.db.trafficLinks = DEFAULT_TRAFFIC_LINKS.map((l) => ({ ...l }));
+    store.db.trafficLinks = DEFAULT_TRAFFIC_LINKS.map((l) => ({ ...l, scanHits: 0, registrations: 0 }));
   }
+}
+
+function recordTrafficRegistration({ sessionId, user, attribution, referrer, ua }) {
+  ensureVisitorStore();
+  if (!user || !user.id) return { source: "direct", refCode: "" };
+  const safeSessionId = String(sessionId || "").trim().slice(0, 64);
+  const attr = attribution && typeof attribution === "object" ? attribution : {};
+  const attrRefCode = sanitizeLinkCode(attr.refCode);
+  const visitorRecord = safeSessionId
+    ? store.db.visitorEvents.find((v) => v.sessionId === safeSessionId)
+    : null;
+
+  const detectedFromAttr = classifyTrafficSource({
+    src: String(attr.source || "").trim().slice(0, 40),
+    utmSource: String(attr.utmSource || "").trim().slice(0, 60),
+    utmMedium: String(attr.utmMedium || "").trim().slice(0, 60),
+    refCode: attrRefCode,
+    qrFlag: attr.qr,
+    referrer: String(attr.referrer || referrer || "").trim().slice(0, 300),
+    ua: String(ua || "")
+  });
+
+  const visitorSource =
+    visitorRecord?.trafficSource && TRAFFIC_SOURCE_LABELS[visitorRecord.trafficSource]
+      ? visitorRecord.trafficSource
+      : "direct";
+
+  // Prefer first non-direct attribution across server session history and client storage
+  const finalSource =
+    visitorSource !== "direct" ? visitorSource : detectedFromAttr;
+  const finalRefCode = sanitizeLinkCode(visitorRecord?.refCode || attrRefCode);
+
+  const alreadyRecorded = store.db.trafficRegistrations.some((r) => r.userId === user.id);
+  const nowIso = new Date().toISOString();
+  if (!alreadyRecorded) {
+    store.db.trafficRegistrations.unshift({
+      id: `treg_${crypto.randomUUID().slice(0, 8)}`,
+      userId: user.id,
+      userName: String(user.fullName || "New User").slice(0, 80),
+      sessionId: safeSessionId,
+      source: finalSource,
+      refCode: finalRefCode,
+      dayKey: nowIso.slice(0, 10),
+      timestamp: nowIso
+    });
+    if (store.db.trafficRegistrations.length > 5000) {
+      store.db.trafficRegistrations = store.db.trafficRegistrations.slice(0, 5000);
+    }
+    if (finalRefCode) {
+      const matchedLink = store.db.trafficLinks.find(
+        (l) => String(l.code || "").toUpperCase() === finalRefCode
+      );
+      if (matchedLink) {
+        matchedLink.registrations = (matchedLink.registrations || 0) + 1;
+        matchedLink.lastRegistrationAt = nowIso;
+      }
+    }
+  }
+
+  return { source: finalSource, refCode: finalRefCode };
 }
 
 function classifyTrafficSource({ src, utmSource, utmMedium, refCode, qrFlag, referrer, ua }) {
@@ -342,6 +405,28 @@ function registerVisitorRoutes(app, io, { requireAuth, requireAdmin }) {
         });
       }
 
+      // Track raw landing scan hits for QR / referral links (5s dedup guards StrictMode double-mounts)
+      if (body.isLanding === true && refCode) {
+        const hitKey = `${sessionId}:${refCode}:${detectedSource}`;
+        const prevHit = recentScanHits.get(hitKey) || 0;
+        const nowMs = Date.now();
+        if (nowMs - prevHit > 5000) {
+          recentScanHits.set(hitKey, nowMs);
+          if (recentScanHits.size > 2000) {
+            for (const [k, t] of recentScanHits.entries()) {
+              if (nowMs - t > 10000) recentScanHits.delete(k);
+            }
+          }
+          const matchedHitLink = store.db.trafficLinks.find(
+            (l) => String(l.code || "").toUpperCase() === refCode
+          );
+          if (matchedHitLink) {
+            matchedHitLink.scanHits = (matchedHitLink.scanHits || 0) + 1;
+            matchedHitLink.lastClickAt = nowIso;
+          }
+        }
+      }
+
       // Record per-session-per-day traffic source event (prevents 60s heartbeat inflation!)
       const effectiveSource = existing?.trafficSource || detectedSource;
       const shouldLogTraffic =
@@ -415,6 +500,8 @@ function registerVisitorRoutes(app, io, { requireAuth, requireAdmin }) {
 
       const allEvents = store.db.trafficEvents || [];
       const events = allEvents.filter((e) => new Date(e.timestamp).getTime() >= cutoffMs);
+      const allRegs = store.db.trafficRegistrations || [];
+      const regs = allRegs.filter((r) => new Date(r.timestamp).getTime() >= cutoffMs);
 
       const counts = {
         qr_scan: 0,
@@ -426,10 +513,23 @@ function registerVisitorRoutes(app, io, { requireAuth, requireAdmin }) {
         youtube: 0,
         referral_link: 0
       };
+      const regCounts = {
+        qr_scan: 0,
+        instagram: 0,
+        direct: 0,
+        google_search: 0,
+        whatsapp: 0,
+        facebook: 0,
+        youtube: 0,
+        referral_link: 0
+      };
       const uniqueSessions = new Set();
+      const uniqueQrSessions = new Set();
       let todayVisits = 0;
+      let todayQrScans = 0;
       const perDayMap = new Map();
       const linkStatsMap = new Map();
+      const linkRegMap = new Map();
 
       const chartDays = Math.min(14, Math.max(7, days));
       const dayWise = [];
@@ -437,7 +537,7 @@ function registerVisitorRoutes(app, io, { requireAuth, requireAdmin }) {
         const dt = new Date(Date.now() - i * 86400000);
         const day = dt.toISOString().slice(0, 10);
         const label = dt.toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
-        const bucket = { day, label, total: 0, qr_scan: 0, instagram: 0, direct: 0, other: 0 };
+        const bucket = { day, label, total: 0, qr_scan: 0, instagram: 0, direct: 0, other: 0, qr_reg: 0 };
         perDayMap.set(day, bucket);
         dayWise.push(bucket);
       }
@@ -445,9 +545,15 @@ function registerVisitorRoutes(app, io, { requireAuth, requireAdmin }) {
       for (const ev of events) {
         const src = TRAFFIC_SOURCE_LABELS[ev.source] ? ev.source : "direct";
         counts[src] = (counts[src] || 0) + 1;
-        if (ev.sessionId) uniqueSessions.add(ev.sessionId);
+        if (ev.sessionId) {
+          uniqueSessions.add(ev.sessionId);
+          if (src === "qr_scan") uniqueQrSessions.add(ev.sessionId);
+        }
         const dKey = ev.dayKey || String(ev.timestamp || "").slice(0, 10);
-        if (dKey === todayKey) todayVisits += 1;
+        if (dKey === todayKey) {
+          todayVisits += 1;
+          if (src === "qr_scan") todayQrScans += 1;
+        }
 
         const bucket = perDayMap.get(dKey);
         if (bucket) {
@@ -467,22 +573,56 @@ function registerVisitorRoutes(app, io, { requireAuth, requireAdmin }) {
         }
       }
 
+      for (const reg of regs) {
+        const src = TRAFFIC_SOURCE_LABELS[reg.source] ? reg.source : "direct";
+        regCounts[src] = (regCounts[src] || 0) + 1;
+        const dKey = reg.dayKey || String(reg.timestamp || "").slice(0, 10);
+        const bucket = perDayMap.get(dKey);
+        if (bucket && src === "qr_scan") {
+          bucket.qr_reg += 1;
+        }
+        if (reg.refCode) {
+          const code = String(reg.refCode).toUpperCase();
+          linkRegMap.set(code, (linkRegMap.get(code) || 0) + 1);
+        }
+      }
+
       const totalVisits = events.length;
+      const totalRegistrations = regs.length;
+      const qrScans = counts.qr_scan || 0;
+      const qrRegistrations = regCounts.qr_scan || 0;
+      const totalQrScanHitsFromLinks = (store.db.trafficLinks || [])
+        .filter((l) => l.channel === "qr_scan")
+        .reduce((sum, l) => sum + Number(l.scanHits || l.clicks || 0), 0);
+      const totalQrScanHits = Math.max(totalQrScanHitsFromLinks, qrScans);
+      const qrConversionPct =
+        qrScans > 0 ? Number(((qrRegistrations / qrScans) * 100).toFixed(1)) : 0;
+
       const breakdown = Object.entries(TRAFFIC_SOURCE_LABELS)
         .map(([key, label]) => ({
           key,
           label,
           count: counts[key] || 0,
+          registrations: regCounts[key] || 0,
           sharePct: totalVisits > 0 ? Number((((counts[key] || 0) / totalVisits) * 100).toFixed(1)) : 0
         }))
-        .sort((a, b) => b.count - a.count);
+        .sort((a, b) => b.count - a.count || b.registrations - a.registrations);
 
       const links = (store.db.trafficLinks || []).map((l) => {
-        const st = linkStatsMap.get(String(l.code || "").toUpperCase());
+        const code = String(l.code || "").toUpperCase();
+        const st = linkStatsMap.get(code);
+        const rangeVisits = st ? st.visits : 0;
+        const rangeRegistrations = linkRegMap.get(code) || 0;
+        const totalScans = Math.max(Number(l.scanHits || 0), Number(l.clicks || 0));
         return {
           ...l,
-          rangeVisits: st ? st.visits : 0,
-          rangeUnique: st ? st.sessions.size : 0
+          totalScans,
+          rangeVisits,
+          rangeUnique: st ? st.sessions.size : 0,
+          rangeRegistrations,
+          totalRegistrations: Number(l.registrations || 0),
+          conversionPct:
+            rangeVisits > 0 ? Number(((rangeRegistrations / rangeVisits) * 100).toFixed(1)) : 0
         };
       });
 
@@ -492,14 +632,28 @@ function registerVisitorRoutes(app, io, { requireAuth, requireAdmin }) {
           totalVisits,
           uniqueVisitors: uniqueSessions.size,
           todayVisits,
-          qrScans: counts.qr_scan || 0,
+          qrScans,
+          todayQrScans,
+          uniqueQrScanners: uniqueQrSessions.size,
+          totalQrScanHits,
           instagramVisits: counts.instagram || 0,
           directVisits: counts.direct || 0,
           googleVisits: counts.google_search || 0,
           whatsappVisits: counts.whatsapp || 0,
           youtubeVisits: counts.youtube || 0,
           facebookVisits: counts.facebook || 0,
-          referralVisits: counts.referral_link || 0
+          referralVisits: counts.referral_link || 0,
+          totalRegistrations,
+          qrRegistrations,
+          instagramRegistrations: regCounts.instagram || 0,
+          directRegistrations: regCounts.direct || 0,
+          otherRegistrations:
+            (regCounts.google_search || 0) +
+            (regCounts.whatsapp || 0) +
+            (regCounts.youtube || 0) +
+            (regCounts.facebook || 0) +
+            (regCounts.referral_link || 0),
+          qrConversionPct
         },
         breakdown,
         dayWise,
@@ -507,6 +661,14 @@ function registerVisitorRoutes(app, io, { requireAuth, requireAdmin }) {
         recentEvents: events.slice(0, 80).map((e) => ({
           ...e,
           sourceLabel: TRAFFIC_SOURCE_LABELS[e.source] || "Direct / Website Search"
+        })),
+        recentRegistrations: regs.slice(0, 40).map((r) => ({
+          id: r.id,
+          userName: r.userName,
+          source: r.source,
+          sourceLabel: TRAFFIC_SOURCE_LABELS[r.source] || "Direct / Website Search",
+          refCode: r.refCode || "",
+          timestamp: r.timestamp
         }))
       });
     } catch (err) {
@@ -792,4 +954,4 @@ function registerVisitorRoutes(app, io, { requireAuth, requireAdmin }) {
   });
 }
 
-export { INDORE_AREA_COORDS, INDORE_POPULAR_PLACES, ensureVisitorStore, registerVisitorRoutes };
+export { INDORE_AREA_COORDS, INDORE_POPULAR_PLACES, ensureVisitorStore, recordTrafficRegistration, registerVisitorRoutes };
