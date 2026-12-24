@@ -558,7 +558,7 @@ async function startServer() {
       instanceId: INSTANCE_ID,
       region: SERVER_REGION,
       draining: isDraining,
-      features: ["notifications", "music-library", "chai-club", "stories-v2", "ipp", "live-map", "brevo-otp"],
+      features: ["notifications", "music-library", "chai-club", "stories-v2", "ipp", "live-map", "traffic-sources", "brevo-otp"],
       dbReady,
       db: getMongoStatus(),
       uptimeSec: Math.round(process.uptime()),
@@ -5107,20 +5107,30 @@ async function startServer() {
     store.save();
     res.json({ ok: true });
   });
-  const resolveSiteBaseUrl = (req) => {
-    const envUrl =
-      process.env.FRONTEND_URL?.trim() ||
-      process.env.VITE_SITE_URL?.trim() ||
-      process.env.APP_URL?.trim();
-    if (envUrl && envUrl.startsWith("http") && !envUrl.includes("MY_APP_URL")) {
-      return envUrl.replace(/\/+$/, "");
-    }
-    const host = req.get("x-forwarded-host") || req.get("host") || `localhost:${PORT}`;
-    const proto = req.get("x-forwarded-proto") || req.protocol || "http";
-    return `${proto}://${host}`.replace(/\/+$/, "");
+  const resolveSiteBaseUrl = () => {
+    const candidates = [
+      process.env.FRONTEND_URL,
+      process.env.VITE_SITE_URL,
+      process.env.PUBLIC_SITE_URL,
+      process.env.APP_URL
+    ]
+      .flatMap((v) => String(v || "").split(","))
+      .map((v) => v.trim().replace(/\/+$/, ""))
+      .filter(
+        (v) =>
+          /^https?:\/\//i.test(v) &&
+          !v.includes("MY_APP_URL") &&
+          !v.includes("onrender.com") &&
+          !v.includes("chaipecharcha-backend") &&
+          !v.includes("api.chuskify.live") &&
+          !v.includes("localhost") &&
+          !v.includes("127.0.0.1")
+      );
+    const preferred = candidates.find((v) => /^https:\/\/www\.chuskify\.live$/i.test(v));
+    return preferred || candidates[0] || "https://www.chuskify.live";
   };
-  app.get("/robots.txt", (req, res) => {
-    const baseUrl = resolveSiteBaseUrl(req);
+  app.get("/robots.txt", (_req, res) => {
+    const baseUrl = resolveSiteBaseUrl();
     const lines = [
       "User-agent: *",
       "Allow: /",
@@ -5146,8 +5156,8 @@ async function startServer() {
     res.setHeader("Cache-Control", "public, max-age=3600");
     res.type("text/plain").send(`${lines.join("\n")}\n`);
   });
-  app.get("/sitemap.xml", (req, res) => {
-    const baseUrl = resolveSiteBaseUrl(req);
+  app.get("/sitemap.xml", (_req, res) => {
+    const baseUrl = resolveSiteBaseUrl();
     const today = new Date().toISOString().slice(0, 10);
     const urls = [
       { loc: `${baseUrl}/`, changefreq: "daily", priority: "1.0" },
