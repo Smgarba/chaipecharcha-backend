@@ -38,7 +38,7 @@ import {
   reverseOrderFromIpp,
   syncOrderToIpp
 } from "./ippService.js";
-import { registerVisitorRoutes } from "./visitorService.js";
+import { recordTrafficRegistration, registerVisitorRoutes } from "./visitorService.js";
 import {
   getEmailConfigStatus,
   getOtpPolicy,
@@ -1209,6 +1209,21 @@ async function startServer() {
       }
     }
     store.db.users.push(newUser);
+    try {
+      const attrInput = req.body?.attribution && typeof req.body.attribution === "object" ? req.body.attribution : {};
+      const attrResult = recordTrafficRegistration({
+        sessionId: attrInput.sessionId || req.body?.sessionId || "",
+        user: newUser,
+        attribution: attrInput,
+        referrer: req.headers.referer || "",
+        ua: String(req.headers["user-agent"] || "")
+      });
+      newUser.signupSource = attrResult.source;
+      newUser.signupRefCode = attrResult.refCode || "";
+      newUser.signupSourceAt = createdIso;
+    } catch {
+      // Never block user registration if analytics attribution fails
+    }
     recordActivity(
       io,
       newUser,
