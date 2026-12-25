@@ -6,10 +6,22 @@ const DEFAULT_FOLDER = "chuskify";
 const MAX_BASE64_BYTES = 6_000_000;
 const DATA_IMAGE_REGEX = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
 
+function parseCloudinaryUrl(rawUrl) {
+  const value = String(rawUrl || "").trim();
+  const match = value.match(/^cloudinary:\/\/([^:@]+):([^@]+)@([^/?#]+)/i);
+  if (!match) return null;
+  return {
+    apiKey: decodeURIComponent(match[1]),
+    apiSecret: decodeURIComponent(match[2]),
+    cloudName: decodeURIComponent(match[3])
+  };
+}
+
 export function getCloudinaryConfig() {
-  const cloudName = String(process.env.CLOUDINARY_CLOUD_NAME || "").trim();
-  const apiKey = String(process.env.CLOUDINARY_API_KEY || "").trim();
-  const apiSecret = String(process.env.CLOUDINARY_API_SECRET || "").trim();
+  const fromUrl = parseCloudinaryUrl(process.env.CLOUDINARY_URL);
+  const cloudName = String(process.env.CLOUDINARY_CLOUD_NAME || fromUrl?.cloudName || "").trim();
+  const apiKey = String(process.env.CLOUDINARY_API_KEY || fromUrl?.apiKey || "").trim();
+  const apiSecret = String(process.env.CLOUDINARY_API_SECRET || fromUrl?.apiSecret || "").trim();
   const folder = String(process.env.CLOUDINARY_FOLDER || DEFAULT_FOLDER)
     .trim()
     .replace(/[^a-zA-Z0-9/_-]/g, "") || DEFAULT_FOLDER;
@@ -20,6 +32,36 @@ export function getCloudinaryConfig() {
     folder,
     configured: Boolean(cloudName && apiKey && apiSecret)
   };
+}
+
+export function getCloudinaryPublicStatus() {
+  const cfg = getCloudinaryConfig();
+  return {
+    configured: cfg.configured,
+    cloudName: cfg.configured ? cfg.cloudName : "",
+    folder: cfg.folder
+  };
+}
+
+export function resolveLocalAssetPath(urlPath) {
+  const raw = String(urlPath || "").trim();
+  if (!raw || /^https?:\/\//i.test(raw) || raw.startsWith("data:")) return null;
+  const cleanRel = raw.split("?")[0].replace(/^\/+/, "");
+  if (cleanRel.includes("..")) return null;
+  const candidates = [
+    path.join("frontend/public", cleanRel),
+    path.join("frontend", cleanRel),
+    path.join("public", cleanRel),
+    cleanRel
+  ];
+  const baseDir = path.resolve(process.cwd());
+  for (const rel of candidates) {
+    const resolved = path.resolve(baseDir, rel);
+    if (resolved.startsWith(baseDir + path.sep) && fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+      return rel;
+    }
+  }
+  return null;
 }
 
 export function isCloudinaryConfigured() {
