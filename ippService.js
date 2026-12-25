@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { isAdminRole, store } from "./store.js";
 import { notifyAdmins, notifyUser } from "./notificationService.js";
 import { getEmailConfigStatus, getOtpPolicy, maskEmail, sendOtpEmail } from "./emailService.js";
+import { maybeUploadDataUrlToCloudinary } from "./cloudinaryService.js";
 
 const DEFAULT_IPP_SETTINGS = {
   programName: "Chuskify Influencer Partnership Program (IPP)",
@@ -1282,17 +1283,20 @@ function registerIppRoutes(app, io, { requireAuth, requireAdmin, recordAudit }) 
     }
   });
 
-  app.post("/api/admin/ipp/marketing-kit", requireAuth, requireAdmin, (req, res) => {
+  app.post("/api/admin/ipp/marketing-kit", requireAuth, requireAdmin, async (req, res) => {
     try {
       ensureIppStores();
       const { type = "poster", title, description, imageUrl, caption, hashtags, script } = req.body || {};
       if (!title) return void res.status(400).json({ error: "Asset title is required." });
+      const uploadedUrl = imageUrl
+        ? await maybeUploadDataUrlToCloudinary(imageUrl, { folder: "chuskify/ipp" })
+        : "";
       const asset = {
         id: `mk_${crypto.randomUUID().slice(0, 8)}`,
         type: String(type).slice(0, 30),
         title: String(title).trim().slice(0, 120),
         description: String(description || "").trim().slice(0, 280),
-        imageUrl: safeUrl(imageUrl),
+        imageUrl: safeUrl(uploadedUrl),
         caption: String(caption || "").trim().slice(0, 600),
         hashtags: String(hashtags || "").trim().slice(0, 300),
         script: String(script || "").trim().slice(0, 1000),
