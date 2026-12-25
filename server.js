@@ -48,7 +48,10 @@ import {
   sendOtpEmail
 } from "./emailService.js";
 import {
+  getCloudinaryPublicStatus,
   isCloudinaryConfigured,
+  maybeUploadDataUrlToCloudinary,
+  resolveLocalAssetPath,
   uploadImageToCloudinary,
   uploadLocalFileToCloudinary
 } from "./cloudinaryService.js";
@@ -1102,6 +1105,210 @@ async function startServer() {
       res.status(status).json({ error: err instanceof Error ? err.message : "Image upload failed." });
     }
   });
+  const isCloudinaryCdnUrl = (url) =>
+    typeof url === "string" && /^https:\/\/res\.cloudinary\.com\//i.test(url.trim());
+
+  const getCloudinaryAssetMap = () => {
+    if (!store.db.storeSettings || typeof store.db.storeSettings !== "object") {
+      store.db.storeSettings = {};
+    }
+    if (!store.db.storeSettings.cloudinaryAssetMap || typeof store.db.storeSettings.cloudinaryAssetMap !== "object") {
+      store.db.storeSettings.cloudinaryAssetMap = {};
+    }
+    return store.db.storeSettings.cloudinaryAssetMap;
+  };
+
+  const countPendingCloudinaryAssets = () => {
+    const assetMap = getCloudinaryAssetMap();
+    const isPending = (val) => {
+      if (!val || typeof val !== "string") return false;
+      const trimmed = val.trim();
+      if (!trimmed || isCloudinaryCdnUrl(trimmed)) return false;
+      if (trimmed.startsWith("data:image/")) return true;
+      return Boolean(resolveLocalAssetPath(trimmed) && !assetMap[trimmed.split("?")[0]]);
+    };
+    let pending = 0;
+    let migrated = 0;
+    const tally = (val) => {
+      if (!val || typeof val !== "string") return;
+      if (isCloudinaryCdnUrl(val)) migrated += 1;
+      else if (isPending(val)) pending += 1;
+    };
+    for (const m of store.db.menuItems || []) tally(m.imageUrl);
+    for (const s of store.db.heroSlides || []) tally(s.imageUrl);
+    for (const st of store.db.stories || []) {
+      tally(st.imageUrl);
+      tally(st.drawingDataUrl);
+    }
+    for (const p of store.db.communityPosts || []) tally(p.imageUrl);
+    for (const pr of store.db.projects || []) {
+      for (const step of pr.steps || []) tally(step.imageUrl);
+    }
+    for (const a of store.db.ippMarketingAssets || []) tally(a.imageUrl);
+    const brandAssets = [
+      "/assets/chuskify/logo.png",
+      "/assets/chuskify/logo-dark.png",
+      "/assets/chuskify/logo-white.png",
+      "/assets/chuskify/logo-mark.png",
+      "/assets/chuskify/logo-mark-dark.png",
+      "/assets/chuskify/christmas-auth-3d.jpg",
+      "/assets/aistudio/Gemini_Generated_Image_40n2xv40n2xv40n2_d4177fba.png",
+      "frontend/src/assets/images/hero_kulhad_chai_1796997193832.jpg",
+      "frontend/src/assets/images/hero_bun_maska_combo_1796997193591.jpg",
+      "frontend/src/assets/images/hero_charcha_hub_1796997196184.jpg"
+    ];
+    for (const rel of brandAssets) {
+      if (assetMap[rel]) migrated += 1;
+      else if (resolveLocalAssetPath(rel)) pending += 1;
+    }
+    return { pending, migrated, totalMapped: Object.keys(assetMap).length };
+  };
+
+  let cloudinaryMigrationRunning = false;
+  const runFullCloudinaryMigration = async (reason = "manual") => {
+    if (!isCloudinaryConfigured()) {
+      return { ok: false, error: "Cloudinary env vars not configured yet." };
+    }
+    if (cloudinaryMigrationRunning) {
+      return { ok: false, error: "Migration already running." };
+    }
+    cloudinaryMigrationRunning = true;
+    const assetMap = getCloudinaryAssetMap();
+    let uploaded = 0;
+    let skipped = 0;
+    let failed = 0;
+    const errors = [];
+
+    const migrateUrl = async (rawUrl, folder, publicIdHint) => {
+      if (!rawUrl || typeof rawUrl !== "string") return rawUrl;
+      const trimmed = rawUrl.trim();
+      if (!trimmed || isCloudinaryCdnUrl(trimmed)) {
+        skipped += 1;
+        return trimmed;
+      }
+      if (trimmed.startsWith("data:image/")) {
+        try {
+          const res = await uploadImageToCloudinary(trimmed, { folder, publicId: publicIdHint });
+          uploaded += 1;
+          return res.url;
+        } catch (err) {
+          failed += 1;
+          errors.push(String(err?.message || err));
+          return trimmed;
+        }
+      }
+      const key = trimmed.split("?")[0];
+      if (assetMap[key] && isCloudinaryCdnUrl(assetMap[key])) {
+        skipped += 1;
+        return assetMap[key];
+      }
+      const localRel = resolveLocalAssetPath(key);
+      if (!localRel) {
+        skipped += 1;
+        return trimmed;
+      }
+      try {
+        const res = await uploadLocalFileToCloudinary(localRel, { folder, publicId: publicIdHint });
+        assetMap[key] = res.url;
+        uploaded += 1;
+        return res.url;
+      } catch (err) {
+        failed += 1;
+        errors.push(`${key}: ${err?.message || err}`);
+        return trimmed;
+      }
+    };
+
+    try {
+      for (const m of store.db.menuItems || []) {
+        if (!m.imageUrl) continue;
+        m.imageUrl = await migrateUrl(m.imageUrl, "chuskify/menu", m.id);
+      }
+      for (const s of store.db.heroSlides || []) {
+        if (!s.imageUrl) continue;
+        s.imageUrl = await migrateUrl(s.imageUrl, "chuskify/slides", s.id);
+      }
+      for (const st of store.db.stories || []) {
+        if (st.imageUrl) {
+          st.imageUrl = await migrateUrl(st.imageUrl, "chuskify/stories", st.id);
+        }
+        if (st.drawingDataUrl) {
+          st.drawingDataUrl = await migrateUrl(st.drawingDataUrl, "chuskify/stories", `${st.id}_drawing`);
+        }
+      }
+      for (const p of store.db.communityPosts || []) {
+        if (!p.imageUrl) continue;
+        p.imageUrl = await migrateUrl(p.imageUrl, "chuskify/posts", p.id);
+      }
+      for (const pr of store.db.projects || []) {
+        for (const step of pr.steps || []) {
+          if (!step.imageUrl) continue;
+          step.imageUrl = await migrateUrl(step.imageUrl, "chuskify/projects", step.id);
+        }
+      }
+      for (const a of store.db.ippMarketingAssets || []) {
+        if (!a.imageUrl) continue;
+        a.imageUrl = await migrateUrl(a.imageUrl, "chuskify/ipp", a.id);
+      }
+      const brandAssets = [
+        ["/assets/chuskify/logo.png", "chuskify_logo", "brandLogoUrl"],
+        ["/assets/chuskify/logo-dark.png", "chuskify_logo_dark", "brandLogoDarkUrl"],
+        ["/assets/chuskify/logo-white.png", "chuskify_logo_white", "brandLogoWhiteUrl"],
+        ["/assets/chuskify/logo-mark.png", "chuskify_logo_mark", "brandLogoMarkUrl"],
+        ["/assets/chuskify/logo-mark-dark.png", "chuskify_logo_mark_dark", "brandLogoMarkDarkUrl"],
+        ["/assets/chuskify/christmas-auth-3d.jpg", "christmas_auth_3d", "authHeroImageUrl"],
+        ["/assets/aistudio/Gemini_Generated_Image_40n2xv40n2xv40n2_d4177fba.png", "itn_menu_poster", "menuPosterUrl"],
+        ["frontend/src/assets/images/hero_kulhad_chai_1796997193832.jpg", "hero_kulhad_chai", "heroFallbackKulhadUrl"],
+        ["frontend/src/assets/images/hero_bun_maska_combo_1796997193591.jpg", "hero_bun_maska_combo", "heroFallbackComboUrl"],
+        ["frontend/src/assets/images/hero_charcha_hub_1796997196184.jpg", "hero_charcha_hub", "heroFallbackHubUrl"]
+      ];
+      if (!store.db.settings) store.db.settings = {};
+      for (const [assetPath, publicId, settingsKey] of brandAssets) {
+        const folder = assetPath.includes("hero_") ? "chuskify/slides" : "chuskify/brand";
+        const cdnUrl = await migrateUrl(assetPath, folder, publicId);
+        if (isCloudinaryCdnUrl(cdnUrl)) {
+          store.db.settings[settingsKey] = cdnUrl;
+          store.db.storeSettings[settingsKey] = cdnUrl;
+        }
+      }
+      store.save();
+      io.emit("menu:updated", { menuItems: store.db.menuItems });
+      io.emit("slides:updated", { heroSlides: store.db.heroSlides.filter((s) => s.active) });
+      io.emit("stories:updated", { stories: store.db.stories.filter(isStoryVisibleOnFeed) });
+      console.log(`[Cloudinary] Migration (${reason}) done: uploaded=${uploaded}, skipped=${skipped}, failed=${failed}`);
+      return {
+        ok: true,
+        reason,
+        uploaded,
+        skipped,
+        failed,
+        errors: errors.slice(0, 10),
+        ...countPendingCloudinaryAssets()
+      };
+    } finally {
+      cloudinaryMigrationRunning = false;
+    }
+  };
+
+  app.get("/api/admin/cloudinary/status", requireAuth, requireAdmin, (_req, res) => {
+    res.json({
+      ...getCloudinaryPublicStatus(),
+      migrationRunning: cloudinaryMigrationRunning,
+      ...countPendingCloudinaryAssets()
+    });
+  });
+
+  app.post("/api/admin/cloudinary/migrate-all", requireAuth, requireAdmin, async (_req, res) => {
+    if (!isCloudinaryConfigured()) {
+      res.status(503).json({
+        error: "Cloudinary keys backend par set nahi hain. Render env vars me CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, aur CLOUDINARY_API_SECRET (ya CLOUDINARY_URL) add karke redeploy karein."
+      });
+      return;
+    }
+    const result = await runFullCloudinaryMigration("admin");
+    res.status(result.ok ? 200 : 409).json(result);
+  });
+
   app.post("/api/admin/cloudinary/upload-logo", requireAuth, requireAdmin, async (_req, res) => {
     if (!isCloudinaryConfigured()) {
       res.status(503).json({
@@ -2405,7 +2612,7 @@ async function startServer() {
     emitOrderEvent("order:updated", order);
     res.json({ order: enrichOrderWithPartner(order), user: targetUser ? sanitizeUser(targetUser) : void 0 });
   });
-  app.post("/api/stories", requireAuth, (req, res) => {
+  app.post("/api/stories", requireAuth, async (req, res) => {
     const {
       title,
       caption = "",
@@ -2479,13 +2686,32 @@ async function startServer() {
           }
         : null;
     const resolvedMediaType = mediaType || (videoUrl ? "video" : imageUrl ? "photo" : "illustration");
+    const storyId = `st_${crypto.randomUUID().slice(0, 8)}`;
+    const uploadedImageUrl = imageUrl
+      ? await maybeUploadDataUrlToCloudinary(String(imageUrl), {
+          folder: "chuskify/stories",
+          publicId: storyId
+        })
+      : void 0;
+    const validDrawingDataUrl =
+      typeof drawingDataUrl === "string" &&
+      drawingDataUrl.startsWith("data:image/png;base64,") &&
+      drawingDataUrl.length <= 2_000_000
+        ? drawingDataUrl
+        : "";
+    const uploadedDrawingUrl = validDrawingDataUrl
+      ? await maybeUploadDataUrlToCloudinary(validDrawingDataUrl, {
+          folder: "chuskify/stories",
+          publicId: `${storyId}_drawing`
+        })
+      : void 0;
     const story = {
-      id: `st_${crypto.randomUUID().slice(0, 8)}`,
+      id: storyId,
       title: String(title || overlayText || cleanPoll?.question || "Tapri Moment").trim().slice(0, 120),
       caption: String(caption).trim().slice(0, 400),
       overlayText: overlayText ? String(overlayText).trim().slice(0, 260) : void 0,
       mediaType: resolvedMediaType,
-      imageUrl: imageUrl ? String(imageUrl) : void 0,
+      imageUrl: uploadedImageUrl,
       videoUrl: videoUrl ? String(videoUrl) : void 0,
       visualTheme,
       bgGradient: bgGradient ? String(bgGradient).slice(0, 160) : void 0,
@@ -2493,10 +2719,7 @@ async function startServer() {
       textPosition: textPosition && typeof textPosition === "object" ? textPosition : null,
       elementPositions: elementPositions && typeof elementPositions === "object" ? elementPositions : {},
       hiddenElements: Array.isArray(hiddenElements) ? hiddenElements.map(String).slice(0, 30) : [],
-      drawingDataUrl:
-        typeof drawingDataUrl === "string" && drawingDataUrl.startsWith("data:image/png;base64,") && drawingDataUrl.length <= 2_000_000
-          ? drawingDataUrl
-          : void 0,
+      drawingDataUrl: uploadedDrawingUrl,
       stickers: Array.isArray(stickers) ? stickers.slice(0, 20) : [],
       poll: cleanPoll && cleanPoll.options.length >= 2 ? cleanPoll : null,
       questionBox: cleanQuestionBox,
@@ -2798,7 +3021,7 @@ async function startServer() {
     io.emit("stories:updated", { stories: store.db.stories.filter(isStoryVisibleOnFeed).map((st) => toClientStory(st, baseUrl)) });
     res.json({ story: toClientStory(story, baseUrl) });
   });
-  app.patch("/api/stories/:id", requireAuth, (req, res) => {
+  app.patch("/api/stories/:id", requireAuth, async (req, res) => {
     const story = store.db.stories.find((s) => s.id === req.params.id);
     if (!story) return void res.status(404).json({ error: "Story not found." });
     const isAuthor = story.authorId === req.authUser.id || story.authorHandle === req.authUser.email;
@@ -2810,7 +3033,9 @@ async function startServer() {
     if (typeof req.body?.overlayText === "string") story.overlayText = req.body.overlayText.trim() || void 0;
     if (typeof req.body?.visualTheme === "string") story.visualTheme = req.body.visualTheme;
     if (typeof req.body?.imageUrl === "string" && !isSelfMediaUrl(req.body.imageUrl)) {
-      story.imageUrl = req.body.imageUrl || void 0;
+      story.imageUrl = req.body.imageUrl
+        ? await maybeUploadDataUrlToCloudinary(req.body.imageUrl, { folder: "chuskify/stories", publicId: story.id })
+        : void 0;
       story.mediaType = req.body.imageUrl ? "photo" : "illustration";
     }
     if (typeof req.body?.musicTrackId === "string") {
@@ -3500,17 +3725,21 @@ async function startServer() {
     io.emit("user:updated", { user: sanitizeUser(target) });
     res.json({ user: sanitizeUser(target) });
   });
-  app.post("/api/admin/slides", requireAuth, requireAdmin, (req, res) => {
+  app.post("/api/admin/slides", requireAuth, requireAdmin, async (req, res) => {
     const { title, subtitle, badgeText = "Featured", ctaLabel = "Explore", ctaRoute = "#menu-catalog", imageUrl, visualTheme = "kulhad-chai" } = req.body || {};
     if (!title || !subtitle) return void res.status(400).json({ error: "Slide title and subtitle required." });
+    const slideId = `sld_${crypto.randomUUID().slice(0, 6)}`;
+    const uploadedSlideImage = imageUrl
+      ? await maybeUploadDataUrlToCloudinary(String(imageUrl), { folder: "chuskify/slides", publicId: slideId })
+      : void 0;
     const slide = {
-      id: `sld_${crypto.randomUUID().slice(0, 6)}`,
+      id: slideId,
       title: String(title).trim(),
       subtitle: String(subtitle).trim(),
       badgeText: String(badgeText).trim(),
       ctaLabel: String(ctaLabel).trim(),
       ctaRoute: String(ctaRoute).trim(),
-      imageUrl: imageUrl ? String(imageUrl) : void 0,
+      imageUrl: uploadedSlideImage,
       visualTheme,
       sortOrder: store.db.heroSlides.length + 1,
       active: true
@@ -3522,7 +3751,7 @@ async function startServer() {
     io.emit("slides:updated", { heroSlides: store.db.heroSlides.filter((s) => s.active).map((s) => toClientSlide(s, baseUrl)) });
     res.status(201).json({ slide: toClientSlide(slide, baseUrl) });
   });
-  app.patch("/api/admin/slides/:id", requireAuth, requireAdmin, (req, res) => {
+  app.patch("/api/admin/slides/:id", requireAuth, requireAdmin, async (req, res) => {
     const slide = store.db.heroSlides.find((s) => s.id === req.params.id);
     if (!slide) return void res.status(404).json({ error: "Slide not found." });
     if (typeof req.body?.title === "string" && req.body.title.trim()) slide.title = req.body.title.trim();
@@ -3534,7 +3763,9 @@ async function startServer() {
     if (Number.isFinite(Number(req.body?.sortOrder))) slide.sortOrder = Math.max(1, Math.floor(Number(req.body.sortOrder)));
     if (typeof req.body?.active === "boolean") slide.active = req.body.active;
     if (typeof req.body?.imageUrl === "string" && !isSelfMediaUrl(req.body.imageUrl)) {
-      slide.imageUrl = req.body.imageUrl;
+      slide.imageUrl = req.body.imageUrl
+        ? await maybeUploadDataUrlToCloudinary(req.body.imageUrl, { folder: "chuskify/slides", publicId: slide.id })
+        : "";
     }
     recordAudit(req.authUser, "SLIDE_UPDATED", slide.title, `Updated hero slide (active=${slide.active}, order=${slide.sortOrder})`);
     store.save();
@@ -4372,7 +4603,7 @@ async function startServer() {
     return [];
   };
 
-  app.post("/api/admin/menu", requireAuth, requireAdmin, (req, res) => {
+  app.post("/api/admin/menu", requireAuth, requireAdmin, async (req, res) => {
     const body = req.body || {};
     const name = String(body.name || "").trim();
     const category = String(body.category || "").trim();
@@ -4391,8 +4622,13 @@ async function startServer() {
     const slotTags = Array.isArray(body.slotTags) && body.slotTags.length > 0
       ? body.slotTags.map((s) => String(s).trim()).filter(Boolean)
       : [...store.db.storeSettings.slots];
+    const itemId = `item_${crypto.randomUUID().slice(0, 8)}`;
+    const safeMenuImg = sanitizeMenuImageUrl(body.imageUrl);
+    const uploadedMenuImg = safeMenuImg
+      ? await maybeUploadDataUrlToCloudinary(safeMenuImg, { folder: "chuskify/menu", publicId: itemId })
+      : safeMenuImg;
     const item = {
-      id: `item_${crypto.randomUUID().slice(0, 8)}`,
+      id: itemId,
       sku,
       name,
       category,
@@ -4411,7 +4647,7 @@ async function startServer() {
       startTime: sanitizeTimeHHMM(body.startTime),
       endTime: sanitizeTimeHHMM(body.endTime),
       visualKey: "kulhad-chai",
-      imageUrl: sanitizeMenuImageUrl(body.imageUrl),
+      imageUrl: uploadedMenuImg,
       variants: normalizeMenuVariants(body.variants),
       addons: normalizeMenuAddons(body.addons)
     };
@@ -4422,7 +4658,7 @@ async function startServer() {
     io.emit("menu:updated", { menuItems: store.db.menuItems.map((m) => toClientMenuItem(m, baseUrl)) });
     res.status(201).json({ item: toClientMenuItem(item, baseUrl) });
   });
-  app.patch("/api/admin/menu/:id", requireAuth, requireAdmin, (req, res) => {
+  app.patch("/api/admin/menu/:id", requireAuth, requireAdmin, async (req, res) => {
     const item = store.db.menuItems.find((m) => m.id === req.params.id);
     if (!item) return void res.status(404).json({ error: "Menu item not found." });
     const body = req.body || {};
@@ -4453,7 +4689,9 @@ async function startServer() {
     if (body.endTime !== void 0) item.endTime = sanitizeTimeHHMM(body.endTime);
     if (body.imageUrl !== void 0 && !isSelfMediaUrl(body.imageUrl)) {
       const cleanImg = sanitizeMenuImageUrl(body.imageUrl);
-      item.imageUrl = cleanImg;
+      item.imageUrl = cleanImg
+        ? await maybeUploadDataUrlToCloudinary(cleanImg, { folder: "chuskify/menu", publicId: item.id })
+        : cleanImg;
     }
     if (body.variants !== void 0) item.variants = normalizeMenuVariants(body.variants);
     if (body.addons !== void 0) item.addons = normalizeMenuAddons(body.addons);
@@ -4663,7 +4901,7 @@ async function startServer() {
       professionalFields: PROFESSIONAL_FIELDS
     });
   });
-  app.post("/api/charcha/posts", requireAuth, (req, res) => {
+  app.post("/api/charcha/posts", requireAuth, async (req, res) => {
     const me = req.authUser;
     if (me.isBlocked || me.isRestricted) {
       res.status(403).json({ error: "Your account is restricted from publishing posts." });
@@ -4671,15 +4909,19 @@ async function startServer() {
     }
     const { title, body, category, imageUrl, visualTag } = req.body || {};
     if (!title || !body) return void res.status(400).json({ error: "Post title and content are required." });
+    const postId = `post_${crypto.randomUUID().slice(0, 8)}`;
+    const uploadedPostImg = imageUrl
+      ? await maybeUploadDataUrlToCloudinary(String(imageUrl), { folder: "chuskify/posts", publicId: postId })
+      : void 0;
     const post = {
-      id: `post_${crypto.randomUUID().slice(0, 8)}`,
+      id: postId,
       authorId: me.id,
       authorName: me.fullName,
       authorHandle: me.email,
       category: String(category || "Open Community"),
       title: String(title).trim(),
       body: String(body).trim(),
-      imageUrl: imageUrl ? String(imageUrl) : void 0,
+      imageUrl: uploadedPostImg,
       visualTag: visualTag ? String(visualTag).trim() : void 0,
       likes: [],
       savedBy: [],
@@ -4970,7 +5212,7 @@ async function startServer() {
     io.emit("project:updated", { project });
     res.status(201).json({ project });
   });
-  app.post("/api/charcha/projects/:id/steps", requireAuth, (req, res) => {
+  app.post("/api/charcha/projects/:id/steps", requireAuth, async (req, res) => {
     const me = req.authUser;
     if (me.isBlocked || me.isRestricted) {
       return void res.status(403).json({ error: "Your account is restricted from adding steps." });
@@ -4982,14 +5224,18 @@ async function startServer() {
       return void res.status(400).json({ error: "Step contribution must be between 15 and 400 characters." });
     }
     if (!Array.isArray(project.steps)) project.steps = [];
+    const stepId = `step_${crypto.randomUUID().slice(0, 6)}`;
+    const uploadedStepImg = req.body?.imageUrl
+      ? await maybeUploadDataUrlToCloudinary(String(req.body.imageUrl), { folder: "chuskify/projects", publicId: stepId })
+      : void 0;
     const step = {
-      id: `step_${crypto.randomUUID().slice(0, 6)}`,
+      id: stepId,
       stepNumber: project.steps.length + 1,
       authorId: me.id,
       authorName: me.fullName,
       authorHandle: me.email,
       text: cleanText,
-      imageUrl: req.body?.imageUrl ? String(req.body.imageUrl) : void 0,
+      imageUrl: uploadedStepImg,
       helpfulUserIds: [],
       createdAt: (/* @__PURE__ */ new Date()).toISOString()
     };
@@ -5504,6 +5750,12 @@ ${urls.map(
       .then((mode) => {
         dbReady = true;
         console.log(`[MERN DB] Ready (mode: ${mode}).`);
+        if (isCloudinaryConfigured()) {
+          const stats = countPendingCloudinaryAssets();
+          if (stats.pending > 0) {
+            void runFullCloudinaryMigration("startup");
+          }
+        }
       })
       .catch((err) => {
         console.warn("[MERN DB] Background init warning:", err instanceof Error ? err.message : err);
