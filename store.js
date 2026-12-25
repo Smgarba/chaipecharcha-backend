@@ -44,6 +44,495 @@ import {
   UserNotificationModel,
   VisitorEventModel
 } from "./models/MernModels.js";
+
+const ITN_MENU_VERSION = 1;
+const FIRST20_COUPON_CODE = "FIRST20";
+const FIRST20_ALIAS_CODES = ["FRIST20"];
+const ITN_ALL_SLOTS = ["22:00 - 23:00", "23:00 - 00:00", "00:00 - 01:00", "01:00 - 02:00", "02:00 - 03:00", "03:00 - 04:00"];
+
+function buildDefaultFirst20Promo() {
+  return {
+    enabled: true,
+    maxUsers: 20,
+    couponCode: FIRST20_COUPON_CODE,
+    aliasCodes: [...FIRST20_ALIAS_CODES],
+    minOrderSubtotal: 99,
+    freeDelivery: true,
+    claims: []
+  };
+}
+
+function buildFirst20Coupon() {
+  return {
+    id: "cpn_first20",
+    code: FIRST20_COUPON_CODE,
+    title: "First 20 Launch: Free Delivery (Min ₹99)",
+    type: "FREE_DELIVERY",
+    value: 0,
+    minSubtotal: 99,
+    maxDiscount: 0,
+    freeDelivery: true,
+    isFirst20Promo: true,
+    assignedOnly: true,
+    applicableSkus: [],
+    termsAndConditions: "Exclusive for our first 20 registered customers. Free delivery on orders ₹99 or above (below ₹99 not allowed). Strictly 1 coupon per email & mobile number.",
+    oneTimePerUser: true,
+    usedByUserIds: [],
+    usedByPhones: [],
+    usedByEmails: [],
+    active: true,
+    expiresAt: "2028-12-31"
+  };
+}
+
+function buildItnMenuItems() {
+  return [
+    // --- CHAI & BEVERAGES ---
+    {
+      id: "item_itn_chai",
+      sku: "ITN-CHAI-01",
+      name: "1 Cup Chai",
+      category: "Chai & Beverages",
+      portionSize: "1 Cup",
+      description: "Classic kadak Indori tea brewed fresh through the night with rich milk and aromatic CTC leaves.",
+      price: 25,
+      foodCost: 8,
+      prepTimeMins: 5,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: true,
+      slotTags: [...ITN_ALL_SLOTS],
+      stockQty: 200,
+      visualKey: "kulhad-chai",
+      imageUrl: "/assets/aistudio/TEA_NORMAL_04e49037.jpg",
+      variants: [
+        { name: "Regular Sugar", priceDelta: 0 },
+        { name: "Less Sugar", priceDelta: 0 },
+        { name: "No Sugar", priceDelta: 0 }
+      ],
+      addons: [{ name: "Extra Sugar (2g)", price: 10 }]
+    },
+    {
+      id: "item_itn_adrak_chai",
+      sku: "ITN-CHAI-02",
+      name: "1 Cup Adrak Chai",
+      category: "Chai & Beverages",
+      portionSize: "1 Cup",
+      description: "Slow-simmered adrak chai infused with freshly crushed ginger, spices, and strong Assam CTC.",
+      price: 30,
+      foodCost: 10,
+      prepTimeMins: 6,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: true,
+      slotTags: [...ITN_ALL_SLOTS],
+      stockQty: 180,
+      visualKey: "kulhad-chai",
+      imageUrl: "/assets/aistudio/ADRAK_TEA_641963bd.jpg",
+      variants: [
+        { name: "Regular Sugar", priceDelta: 0 },
+        { name: "Less Sugar", priceDelta: 0 },
+        { name: "Kadak Strong", priceDelta: 0 }
+      ],
+      addons: [{ name: "Extra Sugar (2g)", price: 10 }]
+    },
+    {
+      id: "item_itn_elaichi_chai",
+      sku: "ITN-CHAI-03",
+      name: "1 Cup Elaichi Chai",
+      category: "Chai & Beverages",
+      portionSize: "1 Cup",
+      description: "Fragrant green cardamom chai brewed silky and piping hot for cozy late-night cravings.",
+      price: 35,
+      foodCost: 12,
+      prepTimeMins: 6,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: true,
+      slotTags: [...ITN_ALL_SLOTS],
+      stockQty: 150,
+      visualKey: "kulhad-chai",
+      imageUrl: "/assets/aistudio/EALACHI_TEA_dd4b6311.jpg",
+      variants: [
+        { name: "Regular Sugar", priceDelta: 0 },
+        { name: "Less Sugar", priceDelta: 0 }
+      ],
+      addons: [{ name: "Extra Sugar (2g)", price: 10 }]
+    },
+    {
+      id: "item_itn_garam_dudh",
+      sku: "ITN-CHAI-04",
+      name: "1 Cup Garam Dudh",
+      category: "Chai & Beverages",
+      portionSize: "1 Cup",
+      description: "Warm, comforting full-cream boiled milk served steaming hot.",
+      price: 20,
+      foodCost: 9,
+      prepTimeMins: 4,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: false,
+      slotTags: [...ITN_ALL_SLOTS],
+      stockQty: 120,
+      visualKey: "kulhad-chai",
+      imageUrl: "/assets/aistudio/HOT_MILK_8e759f51.jpg",
+      variants: [
+        { name: "Plain Hot Milk", priceDelta: 0 },
+        { name: "Mildly Sweet", priceDelta: 0 }
+      ],
+      addons: [{ name: "Extra Sugar (2g)", price: 10 }]
+    },
+    {
+      id: "item_itn_coffee",
+      sku: "ITN-CHAI-05",
+      name: "1 Coffee",
+      category: "Chai & Beverages",
+      portionSize: "1 Cup",
+      description: "Rich hot coffee brewed fresh to keep your late-night study or work session going.",
+      price: 30,
+      foodCost: 10,
+      prepTimeMins: 5,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: false,
+      slotTags: [...ITN_ALL_SLOTS],
+      stockQty: 140,
+      visualKey: "cold-coffee",
+      imageUrl: "/assets/aistudio/HOT_COFFEE_8e396ab3.jpg",
+      variants: [
+        { name: "Black Coffee", priceDelta: 0 },
+        { name: "Regular Hot", priceDelta: 0 }
+      ],
+      addons: [{ name: "Extra Sugar (2g)", price: 10 }]
+    },
+    {
+      id: "item_itn_extra_sugar",
+      sku: "ITN-CHAI-06",
+      name: "Extra Sugar (2g)",
+      category: "Chai & Beverages",
+      portionSize: "2g Sachet",
+      description: "Additional 2g sugar sachet for your chai, coffee, or hot milk.",
+      price: 10,
+      foodCost: 2,
+      prepTimeMins: 2,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: false,
+      slotTags: [...ITN_ALL_SLOTS],
+      stockQty: 500,
+      visualKey: "kulhad-chai",
+      imageUrl: "/assets/aistudio/TEA_NORMAL_04e49037.jpg",
+      variants: [{ name: "2g Sugar Sachet", priceDelta: 0 }],
+      addons: []
+    },
+    {
+      id: "item_itn_boil_water",
+      sku: "ITN-BEV-01",
+      name: "Boil Water (Per Bottle)",
+      category: "Chai & Beverages",
+      portionSize: "Per Bottle",
+      description: "Freshly boiled warm drinking water sealed safely per bottle.",
+      price: 20,
+      foodCost: 6,
+      prepTimeMins: 4,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: false,
+      slotTags: [...ITN_ALL_SLOTS],
+      stockQty: 120,
+      visualKey: "cold-coffee",
+      imageUrl: "/assets/aistudio/BOIL_WATER_f38b44a3.jpg",
+      variants: [{ name: "1 Bottle", priceDelta: 0 }],
+      addons: []
+    },
+    {
+      id: "item_itn_water_bottle",
+      sku: "ITN-BEV-02",
+      name: "Water Bottle",
+      category: "Chai & Beverages",
+      portionSize: "1 Bottle",
+      description: "Chilled sealed packaged drinking water bottle.",
+      price: 15,
+      foodCost: 7,
+      prepTimeMins: 2,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: false,
+      slotTags: [...ITN_ALL_SLOTS],
+      stockQty: 240,
+      visualKey: "cold-coffee",
+      imageUrl: "/assets/aistudio/PACKED_WATER_391e23f5.jpg",
+      variants: [{ name: "Normal / Sealed", priceDelta: 0 }],
+      addons: []
+    },
+
+    // --- SANDWICHES ---
+    {
+      id: "item_itn_sandwich_normal",
+      sku: "ITN-SND-01",
+      name: "Normal Sandwich",
+      category: "Sandwiches",
+      portionSize: "1 Plate",
+      description: "Crispy golden toasted veg sandwich layered with cucumber, tomato, spiced aloo, and green mint chutney.",
+      price: 70,
+      foodCost: 24,
+      prepTimeMins: 8,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: false,
+      slotTags: [...ITN_ALL_SLOTS],
+      stockQty: 90,
+      visualKey: "bun-maska",
+      imageUrl: "/assets/aistudio/SANDWICH_5b7cec54.jpg",
+      variants: [
+        { name: "Classic Grilled", priceDelta: 0 },
+        { name: "Extra Spicy Chutney", priceDelta: 0 }
+      ],
+      addons: []
+    },
+    {
+      id: "item_itn_sandwich_cheese",
+      sku: "ITN-SND-02",
+      name: "Sandwich with Full Cheese",
+      category: "Sandwiches",
+      portionSize: "1 Plate",
+      description: "Loaded cheese-pull grilled sandwich stuffed with melted cheese, peppers, herbs, and seasoning.",
+      price: 90,
+      foodCost: 34,
+      prepTimeMins: 9,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: true,
+      slotTags: [...ITN_ALL_SLOTS],
+      stockQty: 80,
+      visualKey: "bun-maska",
+      imageUrl: "/assets/aistudio/FULL_CHEESE_SANDWICH_0e4b2c4b.jpg",
+      variants: [
+        { name: "Regular Full Cheese", priceDelta: 0 },
+        { name: "Chilli Oregano Dust", priceDelta: 0 }
+      ],
+      addons: []
+    },
+    {
+      id: "item_itn_sandwich_special",
+      sku: "ITN-SND-03",
+      name: "ITN Special Sandwich",
+      category: "Sandwiches",
+      portionSize: "Double Decker",
+      description: "Indori Tea Night signature stacked grilled sandwich packed with veggies, rich cheese melt, and house spices.",
+      price: 120,
+      foodCost: 44,
+      prepTimeMins: 10,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: true,
+      slotTags: [...ITN_ALL_SLOTS],
+      stockQty: 65,
+      visualKey: "bun-maska",
+      imageUrl: "/assets/aistudio/ITN_SANDWICH_8aa3542a.jpg",
+      variants: [
+        { name: "Signature ITN Style", priceDelta: 0 },
+        { name: "Extra Crispy Toast", priceDelta: 0 }
+      ],
+      addons: []
+    },
+
+    // --- SNACKS & BISCUITS ---
+    {
+      id: "item_itn_dark_fantasy_choco",
+      sku: "ITN-SNK-01",
+      name: "Sunfeast Dark Fantasy (Chocolate)",
+      category: "Snacks & Biscuits",
+      portionSize: "1 Pack",
+      description: "Crispy golden cookie shell filled with smooth molten dark chocolate crème.",
+      price: 30,
+      foodCost: 18,
+      prepTimeMins: 2,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: false,
+      slotTags: [...ITN_ALL_SLOTS],
+      stockQty: 140,
+      visualKey: "bun-maska",
+      imageUrl: "/assets/aistudio/DARK_FANTASY_CHOCOLATE_f29a543e.jpg",
+      variants: [{ name: "Chocolate Choco Fills", priceDelta: 0 }],
+      addons: []
+    },
+    {
+      id: "item_itn_dark_fantasy_white",
+      sku: "ITN-SNK-02",
+      name: "Dark Fantasy White Cream",
+      category: "Snacks & Biscuits",
+      portionSize: "1 Pack",
+      description: "Dark cocoa sandwich biscuits layered with luscious vanilla white crème.",
+      price: 30,
+      foodCost: 18,
+      prepTimeMins: 2,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: false,
+      slotTags: [...ITN_ALL_SLOTS],
+      stockQty: 140,
+      visualKey: "bun-maska",
+      imageUrl: "/assets/aistudio/DARK_WHITE_BISCUIT_32f69967.jpg",
+      variants: [{ name: "Vanilla White Cream", priceDelta: 0 }],
+      addons: []
+    },
+    {
+      id: "item_itn_bourbon",
+      sku: "ITN-SNK-03",
+      name: "Bourbon",
+      category: "Snacks & Biscuits",
+      portionSize: "1 Pack",
+      description: "Classic crunchy chocolate-cream Bourbon biscuit pack — the timeless chai dip partner.",
+      price: 30,
+      foodCost: 16,
+      prepTimeMins: 2,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: false,
+      slotTags: [...ITN_ALL_SLOTS],
+      stockQty: 160,
+      visualKey: "bun-maska",
+      imageUrl: "/assets/aistudio/BOURBAN_BISCUIT_30d6a6d4.jpg",
+      variants: [{ name: "Classic Bourbon", priceDelta: 0 }],
+      addons: []
+    },
+    {
+      id: "item_itn_peri_peri_normal",
+      sku: "ITN-SNK-04",
+      name: "Peri-Peri (Normal)",
+      category: "Snacks & Biscuits",
+      portionSize: "1 Serving",
+      description: "Golden crispy fries tossed lightly in tangy peri-peri seasoning with dips.",
+      price: 60,
+      foodCost: 22,
+      prepTimeMins: 8,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: false,
+      slotTags: [...ITN_ALL_SLOTS],
+      stockQty: 95,
+      visualKey: "samosa-duo",
+      imageUrl: "/assets/aistudio/PERI_PERI_d4a3c5c5.jpg",
+      variants: [{ name: "Mild Peri-Peri", priceDelta: 0 }],
+      addons: []
+    },
+    {
+      id: "item_itn_peri_peri_spicy",
+      sku: "ITN-SNK-05",
+      name: "Peri-Peri (Spicy)",
+      category: "Snacks & Biscuits",
+      portionSize: "1 Serving",
+      description: "Fiery crispy fries generously dusted in bold spicy red peri-peri masala with dipping sauce.",
+      price: 80,
+      foodCost: 28,
+      prepTimeMins: 8,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: true,
+      slotTags: [...ITN_ALL_SLOTS],
+      stockQty: 90,
+      visualKey: "samosa-duo",
+      imageUrl: "/assets/aistudio/PERI_PERI_SPICY_592f1745.jpg",
+      variants: [
+        { name: "Spicy Peri-Peri", priceDelta: 0 },
+        { name: "Extra Fiery", priceDelta: 0 }
+      ],
+      addons: []
+    },
+
+    // --- COMBO PACKS ---
+    {
+      id: "item_itn_combo_chai_biscuit",
+      sku: "ITN-CMB-01",
+      name: "Night Chai & Biscuit Combo",
+      category: "Combo Packs",
+      portionSize: "1 Cup Chai + Bourbon",
+      description: "Classic late-night duo: 1 Cup Chai paired with a pack of crispy Bourbon biscuits.",
+      price: 50,
+      foodCost: 22,
+      prepTimeMins: 5,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: false,
+      isCombo: true,
+      originalPrice: 55,
+      slotTags: [...ITN_ALL_SLOTS],
+      stockQty: 120,
+      visualKey: "charcha-combo",
+      imageUrl: "/assets/aistudio/TEA_WITH_BISCUIT_975eb1f3.jpg",
+      variants: [{ name: "1 Cup Chai + Bourbon", priceDelta: 0 }],
+      addons: [{ name: "Extra Sugar (2g)", price: 10 }]
+    },
+    {
+      id: "item_itn_combo_adrak_sandwich",
+      sku: "ITN-CMB-02",
+      name: "Adrak Chai & Sandwich Combo",
+      category: "Combo Packs",
+      portionSize: "1 Cup Adrak Chai + Normal Sandwich",
+      description: "Power midnight combo: 1 Cup Adrak Chai paired with our crispy Normal Sandwich.",
+      price: 90,
+      foodCost: 34,
+      prepTimeMins: 8,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: true,
+      isCombo: true,
+      originalPrice: 100,
+      slotTags: [...ITN_ALL_SLOTS],
+      stockQty: 90,
+      visualKey: "charcha-combo",
+      imageUrl: "/assets/aistudio/ADRAK_AND_SANDWICH_582fdfd4.jpg",
+      variants: [{ name: "1 Cup Adrak Chai + Normal Sandwich", priceDelta: 0 }],
+      addons: [{ name: "Extra Sugar (2g)", price: 10 }]
+    },
+    {
+      id: "item_itn_combo_special_feast",
+      sku: "ITN-CMB-03",
+      name: "ITN Special Night Feast",
+      category: "Combo Packs",
+      portionSize: "1 Cup Elaichi Chai + ITN Special Sandwich",
+      description: "Our signature night feast: 1 Cup Elaichi Chai paired with the loaded ITN Special Sandwich.",
+      price: 145,
+      foodCost: 54,
+      prepTimeMins: 10,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: true,
+      isCombo: true,
+      originalPrice: 155,
+      slotTags: [...ITN_ALL_SLOTS],
+      stockQty: 70,
+      visualKey: "charcha-combo",
+      imageUrl: "/assets/aistudio/ITN_SPECIAL_FEAST_1fe2a6bf.jpg",
+      variants: [{ name: "1 Cup Elaichi Chai + ITN Special Sandwich", priceDelta: 0 }],
+      addons: [{ name: "Extra Sugar (2g)", price: 10 }]
+    },
+    {
+      id: "item_itn_combo_spicy_munch",
+      sku: "ITN-CMB-04",
+      name: "Spicy Night Munch Combo",
+      category: "Combo Packs",
+      portionSize: "1 Cup Chai + Peri-Peri Spicy",
+      description: "Crispy crunch meets hot chai: 1 Cup Chai paired with spicy Peri-Peri fries.",
+      price: 95,
+      foodCost: 35,
+      prepTimeMins: 8,
+      isVeg: true,
+      isAvailable: true,
+      isBestSeller: false,
+      isCombo: true,
+      originalPrice: 105,
+      slotTags: [...ITN_ALL_SLOTS],
+      stockQty: 85,
+      visualKey: "charcha-combo",
+      imageUrl: "/assets/aistudio/SPEICAL_TEA_NIGHT_444931e3.jpg",
+      variants: [{ name: "1 Cup Chai + Peri-Peri Spicy", priceDelta: 0 }],
+      addons: [{ name: "Extra Sugar (2g)", price: 10 }]
+    }
+  ];
+}
 function buildDefaultChaiClubCampaign() {
   const now = new Date();
   const plusDays = (days) => new Date(now.getTime() + days * 864e5).toISOString();
@@ -603,193 +1092,7 @@ function createInitialSeed() {
       createdAt: minutesAgoIso(7e3)
     }
   ];
-  const menuItems = [
-    {
-      id: "item_chai_adrak",
-      sku: "ITN-CHAI-01",
-      name: "Indori Kulhad Adrak Chai",
-      category: "Signature Chai",
-      description: "Slow-brewed Assam CTC with freshly crushed Malwa ginger, green cardamom, and creamy buffalo milk in an earthy kulhad.",
-      price: 35,
-      foodCost: 11,
-      prepTimeMins: 7,
-      isVeg: true,
-      isAvailable: true,
-      isBestSeller: true,
-      slotTags: ["22:00 - 23:00", "23:00 - 00:00", "00:00 - 01:00", "01:00 - 02:00", "02:00 - 03:00", "03:00 - 04:00"],
-      stockQty: 140,
-      visualKey: "kulhad-chai",
-      variants: [
-        { name: "Single Kulhad (150ml)", priceDelta: 0 },
-        { name: "Double Kadak (250ml)", priceDelta: 20 },
-        { name: "Tapri Flask (500ml)", priceDelta: 75 }
-      ],
-      addons: [
-        { name: "Extra Ginger Crush", price: 8 },
-        { name: "Saffron & Elaichi Boost", price: 15 },
-        { name: "Jaggery (Gud) Sweetener", price: 10 }
-      ]
-    },
-    {
-      id: "item_chai_kesar",
-      sku: "ITN-CHAI-02",
-      name: "Sarafa Kesar Masala Flask",
-      category: "Signature Chai",
-      description: "Thermal study-session flask packed with saffron threads, nutmeg, cinnamon, and roasted cloves. Stays piping hot 90 minutes.",
-      price: 129,
-      foodCost: 42,
-      prepTimeMins: 10,
-      isVeg: true,
-      isAvailable: true,
-      isBestSeller: true,
-      slotTags: ["22:00 - 23:00", "23:00 - 00:00", "00:00 - 01:00", "01:00 - 02:00", "02:00 - 03:00"],
-      stockQty: 54,
-      visualKey: "flask-chai",
-      variants: [
-        { name: "4 Cups Flask (500ml)", priceDelta: 0 },
-        { name: "8 Cups Squad Flask (1L)", priceDelta: 100 }
-      ],
-      addons: [
-        { name: "4 Extra Clay Kulhads", price: 20 },
-        { name: "Sugar-Free Sachets Pack", price: 10 }
-      ]
-    },
-    {
-      id: "item_bun_maska",
-      sku: "ITN-SNK-01",
-      name: "Charcoal Roasted Bun Maska",
-      category: "Tapri Snacks",
-      description: "Pillow-soft sweet milk bun toasted crisp with Amul butter, cardamom dust, and optional spicy mint chutney.",
-      price: 55,
-      foodCost: 19,
-      prepTimeMins: 6,
-      isVeg: true,
-      isAvailable: true,
-      isBestSeller: true,
-      slotTags: ["22:00 - 23:00", "23:00 - 00:00", "00:00 - 01:00", "01:00 - 02:00", "02:00 - 03:00", "03:00 - 04:00"],
-      stockQty: 75,
-      visualKey: "bun-maska",
-      variants: [
-        { name: "Classic Butter & Sugar", priceDelta: 0 },
-        { name: "Cheese & Chilli Flakes", priceDelta: 25 }
-      ],
-      addons: [
-        { name: "Extra Amul Butter Slab", price: 15 },
-        { name: "Jam Swirl", price: 12 }
-      ]
-    },
-    {
-      id: "item_indori_poha",
-      sku: "ITN-SNK-02",
-      name: "Midnight Indori Poha & Jeeravan",
-      category: "Indori Classics",
-      description: "Steamed fluffy poha finished with authentic Indori jeeravan masala, crisp Ratlami sev, pomegranate, and lemon.",
-      price: 69,
-      foodCost: 22,
-      prepTimeMins: 8,
-      isVeg: true,
-      isAvailable: true,
-      isBestSeller: false,
-      slotTags: ["22:00 - 23:00", "23:00 - 00:00", "02:00 - 03:00", "03:00 - 04:00"],
-      stockQty: 62,
-      visualKey: "indori-poha",
-      variants: [
-        { name: "Regular Bowl", priceDelta: 0 },
-        { name: "Usal + Sev Loaded", priceDelta: 30 }
-      ],
-      addons: [
-        { name: "Extra Ratlami Sev Cup", price: 15 },
-        { name: "Crispy Jalebi (2 pcs)", price: 35 }
-      ]
-    },
-    {
-      id: "item_maggi_tapri",
-      sku: "ITN-SNK-03",
-      name: "Bhawarkuan Hostel Tadka Maggi",
-      category: "Late-Night Bowls",
-      description: "Double-masala soupy noodles tossed with butter, green peas, charred onions, and extra chilli garlic tadka.",
-      price: 79,
-      foodCost: 26,
-      prepTimeMins: 9,
-      isVeg: true,
-      isAvailable: true,
-      isBestSeller: true,
-      slotTags: ["23:00 - 00:00", "00:00 - 01:00", "01:00 - 02:00", "02:00 - 03:00", "03:00 - 04:00"],
-      stockQty: 88,
-      visualKey: "tadka-maggi",
-      variants: [
-        { name: "Classic Veg Tadka", priceDelta: 0 },
-        { name: "Molten Cheese Burst", priceDelta: 30 }
-      ],
-      addons: [
-        { name: "Roasted Garlic Tadka", price: 15 },
-        { name: "Extra Cheese Slice", price: 20 }
-      ]
-    },
-    {
-      id: "item_combo_charcha",
-      sku: "ITN-CMB-01",
-      name: "Charcha Founders Combo (2 Chai + 2 Bun Maska)",
-      category: "Squad Combos",
-      description: "Built for late-night whiteboarding sessions: 2 double kadak kulhad chais paired with 2 roasted bun maskas.",
-      price: 165,
-      foodCost: 58,
-      prepTimeMins: 11,
-      isVeg: true,
-      isAvailable: true,
-      isBestSeller: true,
-      slotTags: ["22:00 - 23:00", "23:00 - 00:00", "00:00 - 01:00", "01:00 - 02:00", "02:00 - 03:00", "03:00 - 04:00"],
-      stockQty: 45,
-      visualKey: "charcha-combo",
-      variants: [
-        { name: "2 Adrak Chai + 2 Classic Bun", priceDelta: 0 },
-        { name: "Upgrade to Kesar Chai", priceDelta: 35 }
-      ],
-      addons: [{ name: "Add 2 Punjabi Samosas", price: 50 }]
-    },
-    {
-      id: "item_samosa_chutney",
-      sku: "ITN-SNK-04",
-      name: "Crispy Hing Samosa Duo",
-      category: "Tapri Snacks",
-      description: "Flaky golden crust stuffed with spiced Malwa potatoes, roasted coriander seeds, and tamarind-mint chutneys.",
-      price: 49,
-      foodCost: 15,
-      prepTimeMins: 7,
-      isVeg: true,
-      isAvailable: true,
-      isBestSeller: false,
-      slotTags: ["22:00 - 23:00", "23:00 - 00:00", "00:00 - 01:00", "01:00 - 02:00"],
-      stockQty: 90,
-      visualKey: "samosa-duo",
-      variants: [
-        { name: "2 Pieces Plate", priceDelta: 0 },
-        { name: "4 Pieces Squad Box", priceDelta: 45 }
-      ],
-      addons: [{ name: "Dahi Sev Topping", price: 20 }]
-    },
-    {
-      id: "item_cold_coffee",
-      sku: "ITN-BEV-03",
-      name: "Midnight Hazelnut Cold Brew",
-      category: "Cold Brews",
-      description: "Velvety thick cold coffee blended with dark cocoa and toasted hazelnut for all-night coding sprints.",
-      price: 115,
-      foodCost: 34,
-      prepTimeMins: 6,
-      isVeg: true,
-      isAvailable: true,
-      isBestSeller: false,
-      slotTags: ["22:00 - 23:00", "23:00 - 00:00", "00:00 - 01:00", "01:00 - 02:00", "02:00 - 03:00"],
-      stockQty: 40,
-      visualKey: "cold-coffee",
-      variants: [
-        { name: "300ml Glass Bottle", priceDelta: 0 },
-        { name: "Extra Espresso Shot", priceDelta: 30 }
-      ],
-      addons: [{ name: "Vanilla Ice Cream Scoop", price: 25 }]
-    }
-  ];
+  const menuItems = buildItnMenuItems();
   const suppliers = [
     {
       id: "sup_1",
@@ -1111,6 +1414,7 @@ function createInitialSeed() {
     }
   ];
   const coupons = [
+    buildFirst20Coupon(),
     {
       id: "cpn_1",
       code: "NIGHT20",
@@ -1706,6 +2010,8 @@ function createInitialSeed() {
       minOrderSubtotal: 120,
       deliveryFee: 20,
       freeDeliveryAbove: 299,
+      itnMenuVersion: ITN_MENU_VERSION,
+      first20Promo: buildDefaultFirst20Promo(),
       upiVpa: process.env.ADMIN_UPI_VPA || "indori.teanight@upi",
       upiPayeeName: process.env.ADMIN_UPI_PAYEE_NAME || "chuskify",
       serviceAreas: ["Vijay Nagar", "Bhawarkuan", "Sarafa", "Palasia", "LIG", "Geeta Bhawan"],
@@ -1805,9 +2111,39 @@ function normalizeDatabaseState(parsed) {
       u.loyaltyCardExpiry = deriveCardExpiry(u.createdAt);
     }
   }
-  for (const c of parsed.coupons || []) {
+  if (!Array.isArray(parsed.coupons)) parsed.coupons = [];
+  for (const c of parsed.coupons) {
     if (!Array.isArray(c.usedByPhones)) c.usedByPhones = [];
     if (!Array.isArray(c.usedByUserIds)) c.usedByUserIds = [];
+    if (!Array.isArray(c.usedByEmails)) c.usedByEmails = [];
+  }
+  const hasFirst20Coupon = parsed.coupons.some(
+    (c) => String(c.code || "").toUpperCase() === FIRST20_COUPON_CODE
+  );
+  if (!hasFirst20Coupon) {
+    parsed.coupons.unshift(buildFirst20Coupon());
+  }
+  if (!parsed.storeSettings || typeof parsed.storeSettings !== "object") {
+    parsed.storeSettings = {};
+  }
+  if (!parsed.storeSettings.first20Promo || typeof parsed.storeSettings.first20Promo !== "object") {
+    parsed.storeSettings.first20Promo = buildDefaultFirst20Promo();
+  } else {
+    const defaults = buildDefaultFirst20Promo();
+    parsed.storeSettings.first20Promo = {
+      ...defaults,
+      ...parsed.storeSettings.first20Promo,
+      aliasCodes: Array.isArray(parsed.storeSettings.first20Promo.aliasCodes)
+        ? parsed.storeSettings.first20Promo.aliasCodes
+        : defaults.aliasCodes,
+      claims: Array.isArray(parsed.storeSettings.first20Promo.claims)
+        ? parsed.storeSettings.first20Promo.claims
+        : []
+    };
+  }
+  if (Number(parsed.storeSettings.itnMenuVersion || 0) < ITN_MENU_VERSION) {
+    parsed.menuItems = buildItnMenuItems();
+    parsed.storeSettings.itnMenuVersion = ITN_MENU_VERSION;
   }
   for (const p of parsed.projects || []) {
     if (!Array.isArray(p.steps)) p.steps = [];
@@ -2251,8 +2587,12 @@ export {
   AGREEMENT_TEMPLATE_SECTIONS,
   DEFAULT_SOCIAL_LINKS,
   FESTIVAL_PRESETS,
+  FIRST20_ALIAS_CODES,
+  FIRST20_COUPON_CODE,
+  ITN_MENU_VERSION,
   PROFESSIONAL_FIELDS,
   buildDefaultChaiClubCampaign,
+  buildItnMenuItems,
   deriveCardExpiry,
   generateUniqueLoyaltyCardNumber,
   hashPassword,
