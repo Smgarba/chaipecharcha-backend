@@ -92,13 +92,13 @@ function buildDefaultChaiClubCampaign() {
 const FESTIVAL_PRESETS = {
   default: {
     presetKey: "default",
-    name: "Indori Tapri 3D Classic",
+    name: "Obsidian Black & Premium Gold",
     taglineBanner: "Hot Kulhad Chai & Late-Night Snacks across Indore (10 PM \u2013 4 AM)",
     greetingText: "Sirf Charcha Nahi, Ab Kuch Karna Hai!",
-    accentTone: "amber",
-    surfaceMode: "warm-paper",
-    buttonVariant: "tapri-3d",
-    motifLabel: "Signature Copper & Clay"
+    accentTone: "gold",
+    surfaceMode: "night-tapri",
+    buttonVariant: "royal-bevel",
+    motifLabel: "Obsidian Black \xB7 Champagne Gold"
   },
   christmas: {
     presetKey: "christmas",
