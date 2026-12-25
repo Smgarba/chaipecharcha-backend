@@ -10,6 +10,8 @@ import { getMongoStatus } from "./config/db.js";
 import {
   AGREEMENT_TEMPLATE_SECTIONS,
   FESTIVAL_PRESETS,
+  FIRST20_ALIAS_CODES,
+  FIRST20_COUPON_CODE,
   deriveCardExpiry,
   generateUniqueLoyaltyCardNumber,
   hashPassword,
@@ -345,17 +347,96 @@ function creditWallet(user, coins, reason, io, allowNegative = false) {
     io.emit("user:updated", { user: sanitizeUser(user) });
   }
 }
-function hasUserRedeemedCoupon(coupon, userId, phone) {
-  const cleanPhone = String(phone || "").replace(/\D/g, "");
+function normalizePromoPhone(phone) {
+  const digits = String(phone || "").replace(/\D/g, "");
+  return digits.length > 10 ? digits.slice(-10) : digits;
+}
+function normalizePromoEmail(email) {
+  return String(email || "").trim().toLowerCase();
+}
+function getFirst20Promo() {
+  if (!store.db.storeSettings.first20Promo || typeof store.db.storeSettings.first20Promo !== "object") {
+    store.db.storeSettings.first20Promo = {
+      enabled: true,
+      maxUsers: 20,
+      couponCode: FIRST20_COUPON_CODE,
+      aliasCodes: [...FIRST20_ALIAS_CODES],
+      minOrderSubtotal: 99,
+      freeDelivery: true,
+      claims: []
+    };
+  }
+  const promo = store.db.storeSettings.first20Promo;
+  if (!Array.isArray(promo.claims)) promo.claims = [];
+  if (!Array.isArray(promo.aliasCodes)) promo.aliasCodes = [...FIRST20_ALIAS_CODES];
+  return promo;
+}
+function isFirst20Code(rawCode) {
+  const clean = String(rawCode || "").trim().toUpperCase();
+  if (!clean) return false;
+  const promo = getFirst20Promo();
+  const mainCode = String(promo.couponCode || FIRST20_COUPON_CODE).toUpperCase();
+  const aliases = (promo.aliasCodes || FIRST20_ALIAS_CODES).map((a) => String(a).toUpperCase());
+  return clean === mainCode || aliases.includes(clean);
+}
+function resolveCouponByCode(rawCode) {
+  const clean = String(rawCode || "").trim().toUpperCase();
+  if (!clean) return null;
+  if (isFirst20Code(clean)) {
+    const promo = getFirst20Promo();
+    const targetCode = String(promo.couponCode || FIRST20_COUPON_CODE).toUpperCase();
+    return store.db.coupons.find((c) => String(c.code || "").toUpperCase() === targetCode) || null;
+  }
+  return store.db.coupons.find((c) => String(c.code || "").toUpperCase() === clean) || null;
+}
+function getFirst20Claim(userId, phone, email) {
+  const promo = getFirst20Promo();
+  const cleanPhone = normalizePromoPhone(phone);
+  const cleanEmail = normalizePromoEmail(email);
+  return (
+    promo.claims.find(
+      (c) =>
+        (userId && c.userId === userId) ||
+        (cleanPhone.length >= 10 && normalizePromoPhone(c.phone) === cleanPhone) ||
+        (cleanEmail && (normalizePromoEmail(c.contactEmail) === cleanEmail || normalizePromoEmail(c.email) === cleanEmail))
+    ) || null
+  );
+}
+function getFirst20Summary() {
+  const promo = getFirst20Promo();
+  const maxUsers = Number(promo.maxUsers || 20);
+  const claimedCount = promo.claims.length;
+  const remainingSlots = Math.max(0, maxUsers - claimedCount);
+  return {
+    enabled: Boolean(promo.enabled),
+    maxUsers,
+    claimedCount,
+    remainingSlots,
+    isOpen: Boolean(promo.enabled) && remainingSlots > 0,
+    couponCode: promo.couponCode || FIRST20_COUPON_CODE,
+    aliasCodes: promo.aliasCodes || FIRST20_ALIAS_CODES,
+    minOrderSubtotal: Number(promo.minOrderSubtotal || 99),
+    freeDelivery: promo.freeDelivery !== false
+  };
+}
+function hasUserRedeemedCoupon(coupon, userId, phone, email) {
+  const cleanPhone = normalizePromoPhone(phone);
+  const cleanEmail = normalizePromoEmail(email);
   if (userId && Array.isArray(coupon.usedByUserIds) && coupon.usedByUserIds.includes(userId)) {
     return true;
   }
-  if (cleanPhone.length >= 10 && Array.isArray(coupon.usedByPhones) && coupon.usedByPhones.includes(cleanPhone)) {
+  if (cleanPhone.length >= 10 && Array.isArray(coupon.usedByPhones) && coupon.usedByPhones.some((p) => normalizePromoPhone(p) === cleanPhone)) {
+    return true;
+  }
+  if (cleanEmail && Array.isArray(coupon.usedByEmails) && coupon.usedByEmails.some((e) => normalizePromoEmail(e) === cleanEmail)) {
     return true;
   }
   if (Array.isArray(coupon.redemptions)) {
     return coupon.redemptions.some(
-      (r) => (userId && r.userId === userId) || (cleanPhone.length >= 10 && r.userPhone === cleanPhone)
+      (r) =>
+        (userId && r.userId === userId) ||
+        (cleanPhone.length >= 10 && normalizePromoPhone(r.userPhone) === cleanPhone) ||
+        (cleanEmail && normalizePromoEmail(r.userEmail) === cleanEmail)
     );
   }
   return false;
@@ -370,35 +451,67 @@ function refundOrderWalletCoins(order, reasonLabel, io) {
   order.refundedWalletCoins = coinsToReturn;
   return coinsToReturn;
 }
-function computeCouponDiscount(coupon, items, subtotal, userId, phone) {
-  if (!coupon.active) return { valid: false, discount: 0, cashbackCoins: 0, reason: "Coupon is currently inactive." };
+function computeCouponDiscount(coupon, items, subtotal, userId, phone, email) {
+  if (!coupon.active) return { valid: false, discount: 0, cashbackCoins: 0, freeDelivery: false, reason: "Coupon is currently inactive." };
   if (coupon.expiresAt && new Date(coupon.expiresAt).getTime() < Date.now() - 864e5) {
-    return { valid: false, discount: 0, cashbackCoins: 0, reason: "Coupon has expired." };
+    return { valid: false, discount: 0, cashbackCoins: 0, freeDelivery: false, reason: "Coupon has expired." };
+  }
+  if (coupon.isFirst20Promo || coupon.type === "FREE_DELIVERY") {
+    const claim = getFirst20Claim(userId, phone, email);
+    if (coupon.assignedOnly && !claim) {
+      return {
+        valid: false,
+        discount: 0,
+        cashbackCoins: 0,
+        freeDelivery: false,
+        reason: `${coupon.code} sirf pehle 20 registered customers ke liye reserved hai.`
+      };
+    }
+    if (claim?.redeemedAt || hasUserRedeemedCoupon(coupon, userId, phone, email)) {
+      return {
+        valid: false,
+        discount: 0,
+        cashbackCoins: 0,
+        freeDelivery: false,
+        reason: "Ye coupon aap pehle hi use kar chuke hain (1 email & 1 mobile par sirf 1 baar)."
+      };
+    }
+    const minReq = Number(coupon.minSubtotal || 99);
+    if (subtotal < minReq) {
+      return {
+        valid: false,
+        discount: 0,
+        cashbackCoins: 0,
+        freeDelivery: false,
+        reason: `${coupon.code} ke liye minimum order \u20B9${minReq} hona zaroori hai (\u20B9${minReq} se kam par allowed nahi).`
+      };
+    }
+    return { valid: true, discount: 0, cashbackCoins: 0, freeDelivery: true, minSubtotal: minReq };
   }
   if (subtotal < coupon.minSubtotal) {
-    return { valid: false, discount: 0, cashbackCoins: 0, reason: `Minimum subtotal \u20B9${coupon.minSubtotal} required.` };
+    return { valid: false, discount: 0, cashbackCoins: 0, freeDelivery: false, reason: `Minimum subtotal \u20B9${coupon.minSubtotal} required.` };
   }
-  if (hasUserRedeemedCoupon(coupon, userId, phone)) {
-    return { valid: false, discount: 0, cashbackCoins: 0, reason: "You have already used this coupon. Each coupon can only be used once per account." };
+  if (hasUserRedeemedCoupon(coupon, userId, phone, email)) {
+    return { valid: false, discount: 0, cashbackCoins: 0, freeDelivery: false, reason: "You have already used this coupon. Each coupon can only be used once per account." };
   }
   if (coupon.type === "CASHBACK") {
     const coins = Math.min(coupon.value, coupon.maxDiscount || coupon.value);
-    return { valid: true, discount: 0, cashbackCoins: Math.round(coins) };
+    return { valid: true, discount: 0, cashbackCoins: Math.round(coins), freeDelivery: false };
   }
   if (coupon.type === "ITEM_WISE" && coupon.applicableSkus.length > 0) {
     const eligibleSum = items.filter((i) => coupon.applicableSkus.includes(i.sku)).reduce((acc, i) => acc + i.lineTotal, 0);
     if (eligibleSum <= 0) {
-      return { valid: false, discount: 0, cashbackCoins: 0, reason: "Add eligible items to use this item-wise coupon." };
+      return { valid: false, discount: 0, cashbackCoins: 0, freeDelivery: false, reason: "Add eligible items to use this item-wise coupon." };
     }
     const disc = Math.min(coupon.value, eligibleSum, coupon.maxDiscount || coupon.value);
-    return { valid: true, discount: Math.round(disc), cashbackCoins: 0 };
+    return { valid: true, discount: Math.round(disc), cashbackCoins: 0, freeDelivery: false };
   }
   if (coupon.type === "PERCENTAGE") {
     const raw = subtotal * coupon.value / 100;
     const disc = Math.min(raw, coupon.maxDiscount || raw);
-    return { valid: true, discount: Math.round(disc), cashbackCoins: 0 };
+    return { valid: true, discount: Math.round(disc), cashbackCoins: 0, freeDelivery: false };
   }
-  return { valid: true, discount: Math.min(coupon.value, subtotal), cashbackCoins: 0 };
+  return { valid: true, discount: Math.min(coupon.value, subtotal), cashbackCoins: 0, freeDelivery: false };
 }
 let isDraining = false;
 const INSTANCE_ID =
@@ -1099,6 +1212,16 @@ async function startServer() {
       res.status(409).json({ error: "An account with this email address already exists. Please sign in." });
       return;
     }
+    const cleanPhone10 = normalizePromoPhone(cleanPhone);
+    const existsPhone = store.db.users.find(
+      (u) => normalizePromoPhone(u.phone) === cleanPhone10
+    );
+    if (existsPhone) {
+      res.status(409).json({
+        error: "This mobile number is already registered. Only 1 account & 1 coupon are allowed per mobile number."
+      });
+      return;
+    }
     const { passwordHash, salt } = hashPassword(String(password));
     const refCode = `${cleanUsername.slice(0, 6).toUpperCase()}${Math.floor(10 + Math.random() * 89)}`;
     const newUserId = `usr_${crypto.randomUUID().slice(0, 8)}`;
@@ -1208,6 +1331,42 @@ async function startServer() {
         }
       }
     }
+    const first20Promo = getFirst20Promo();
+    const existingFirst20Claim = getFirst20Claim(newUserId, cleanPhone10, rawEmail);
+    const qualifiesFirst20 =
+      Boolean(first20Promo.enabled) &&
+      first20Promo.claims.length < Number(first20Promo.maxUsers || 20) &&
+      !existingFirst20Claim;
+    if (qualifiesFirst20) {
+      const slotNumber = first20Promo.claims.length + 1;
+      const promoCode = first20Promo.couponCode || FIRST20_COUPON_CODE;
+      newUser.registrationSlotNumber = slotNumber;
+      newUser.isFirst20Member = true;
+      newUser.welcomeOfferType = "FIRST20_COUPON";
+      newUser.assignedCouponCode = promoCode;
+      newUser.first20MinOrder = Number(first20Promo.minOrderSubtotal || 99);
+      newUser.first20FreeDelivery = true;
+      newUser.first20CouponUsed = false;
+      // First 20 customers receive FIRST20 coupon INSTEAD of 10 welcome coins
+      newUser.emailBonusAwarded = true;
+      first20Promo.claims.push({
+        slotNumber,
+        userId: newUser.id,
+        fullName: newUser.fullName,
+        email: newUser.email,
+        contactEmail: rawEmail,
+        phone: cleanPhone10,
+        couponCode: promoCode,
+        allottedAt: createdIso,
+        redeemedAt: null,
+        redeemedOrderId: null
+      });
+    } else {
+      newUser.isFirst20Member = false;
+      newUser.welcomeOfferType = "COINS_10";
+      newUser.assignedCouponCode = null;
+      newUser.first20CouponUsed = false;
+    }
     store.db.users.push(newUser);
     try {
       const attrInput = req.body?.attribution && typeof req.body.attribution === "object" ? req.body.attribution : {};
@@ -1229,7 +1388,9 @@ async function startServer() {
       newUser,
       "auth",
       "USER_REGISTERED",
-      `Registered ${newUser.email} (awaiting Email OTP verification)`
+      qualifiesFirst20
+        ? `Registered ${newUser.email} — FIRST20 Slot #${newUser.registrationSlotNumber}/20 allotted (Free Delivery ₹99+)`
+        : `Registered ${newUser.email} (awaiting Email OTP verification)`
     );
     store.save();
     broadcastUserStats();
@@ -1245,6 +1406,9 @@ async function startServer() {
     }
 
     // IMPORTANT: Never issue a session token/cookie before Email OTP verification!
+    const offerMessage = qualifiesFirst20
+      ? `6-digit OTP ${maskEmail(rawEmail)} par bhej diya gaya hai. Verify karke apna ${newUser.assignedCouponCode} coupon (Slot #${newUser.registrationSlotNumber}/${first20Promo.maxUsers} — Free Delivery ₹99+ order par) activate karein!`
+      : `6-digit verification OTP ${maskEmail(rawEmail)} par bhej diya gaya hai. Verify karke +10 Wallet Coins paayein!`;
     res.status(201).json({
       user: sanitizeUser(newUser),
       emailVerify: {
@@ -1255,9 +1419,13 @@ async function startServer() {
         emailError: emailSent ? "" : emailError,
         expirySeconds: Math.round(otpPolicy.expiryMs / 1000),
         cooldownSeconds: otpPolicy.cooldownSeconds,
-        bonusCoins: 10,
+        bonusCoins: qualifiesFirst20 ? 0 : 10,
+        welcomeOfferType: newUser.welcomeOfferType,
+        assignedCouponCode: newUser.assignedCouponCode || null,
+        first20SlotNumber: newUser.registrationSlotNumber || null,
+        first20MinOrder: qualifiesFirst20 ? Number(first20Promo.minOrderSubtotal || 99) : null,
         message: emailSent
-          ? `6-digit verification OTP ${maskEmail(rawEmail)} par bhej diya gaya hai. Verify karke +10 Wallet Coins paayein!`
+          ? offerMessage
           : `Account create ho gaya hai, lekin OTP email send nahi ho paaya: ${emailError}`
       }
     });
@@ -1395,7 +1563,8 @@ async function startServer() {
       return;
     }
 
-    const bonusAlreadyAwarded = Boolean(user.emailBonusAwarded || user.phoneVerified);
+    const isFirst20Account = user.welcomeOfferType === "FIRST20_COUPON" || Boolean(user.isFirst20Member);
+    const bonusAlreadyAwarded = Boolean(user.emailBonusAwarded || user.phoneVerified || isFirst20Account);
     user.emailVerified = true;
     user.emailVerifiedAt = new Date().toISOString();
     clearUserEmailOtpFields(user);
@@ -1414,9 +1583,13 @@ async function startServer() {
     res.json({
       verified: true,
       bonusCredited,
-      message: bonusCredited > 0
-        ? "Email verified! +10 Chuskify Wallet Coins credited. Ab aap login kar sakte hain."
-        : "Email verified! Ab aap login kar sakte hain.",
+      welcomeOfferType: isFirst20Account ? "FIRST20_COUPON" : "COINS_10",
+      assignedCouponCode: isFirst20Account ? user.assignedCouponCode || FIRST20_COUPON_CODE : null,
+      message: isFirst20Account
+        ? `Email verified! Aapka ${user.assignedCouponCode || FIRST20_COUPON_CODE} coupon active hai — \u20B999+ ke order par FREE Delivery!`
+        : bonusCredited > 0
+          ? "Email verified! +10 Chuskify Wallet Coins credited. Ab aap login kar sakte hain."
+          : "Email verified! Ab aap login kar sakte hain.",
       user: sanitizeUser(user)
     });
   });
@@ -1585,8 +1758,14 @@ async function startServer() {
     const viewerPhone = req.authUser?.phone;
     const baseUrl = getMediaBaseUrl(req);
     res.setHeader("Cache-Control", "no-store");
+    const viewerEmail = req.authUser?.contactEmail || req.authUser?.email || "";
+    const viewerFirst20Claim = viewerId ? getFirst20Claim(viewerId, viewerPhone, viewerEmail) : null;
     res.json({
-      storeSettings: store.db.storeSettings,
+      storeSettings: {
+        ...store.db.storeSettings,
+        first20Promo: getFirst20Summary()
+      },
+      first20Promo: getFirst20Summary(),
       festivalTheme: store.db.festivalTheme,
       festivalPresets: Object.values(FESTIVAL_PRESETS),
       heroSlides: store.db.heroSlides
@@ -1598,8 +1777,15 @@ async function startServer() {
       stories: store.db.stories.filter(isStoryVisibleOnFeed).map((st) => toClientStory(st, baseUrl)),
       banners: store.db.banners.filter((b) => b.active),
       publicCoupons: store.db.coupons
-        .filter((c) => c.active && !(viewerId && hasUserRedeemedCoupon(c, viewerId, viewerPhone)))
-        .map(({ id, code, title, type, value, minSubtotal, maxDiscount, applicableSkus, termsAndConditions, oneTimePerUser }) => ({
+        .filter((c) => {
+          if (!c.active) return false;
+          if (viewerId && hasUserRedeemedCoupon(c, viewerId, viewerPhone, viewerEmail)) return false;
+          if (c.assignedOnly || c.isFirst20Promo) {
+            return Boolean(viewerFirst20Claim && !viewerFirst20Claim.redeemedAt);
+          }
+          return true;
+        })
+        .map(({ id, code, title, type, value, minSubtotal, maxDiscount, freeDelivery, isFirst20Promo, applicableSkus, termsAndConditions, oneTimePerUser }) => ({
           id,
           code,
           title,
@@ -1607,6 +1793,8 @@ async function startServer() {
           value,
           minSubtotal,
           maxDiscount,
+          freeDelivery: Boolean(freeDelivery),
+          isFirst20Promo: Boolean(isFirst20Promo),
           applicableSkus,
           termsAndConditions,
           oneTimePerUser: true
@@ -1621,18 +1809,19 @@ async function startServer() {
       res.status(400).json({ error: "Wallet coins and coupon codes cannot be used together. Uncheck Wallet Coins to apply a coupon." });
       return;
     }
-    const cleanCode = String(code || "").trim().toUpperCase();
-    const coupon = store.db.coupons.find((c) => c.code.toUpperCase() === cleanCode);
+    const coupon = resolveCouponByCode(code);
     if (!coupon) {
       res.status(404).json({ error: "Invalid coupon code." });
       return;
     }
+    const checkEmail = req.authUser?.contactEmail || req.authUser?.email || "";
     const result = computeCouponDiscount(
       coupon,
       items,
       Number(subtotal),
       req.authUser?.id,
-      phone || req.authUser?.phone
+      phone || req.authUser?.phone,
+      checkEmail
     );
     if (!result.valid) {
       res.status(400).json({ error: result.reason });
@@ -1643,11 +1832,14 @@ async function startServer() {
         code: coupon.code,
         title: coupon.title,
         type: coupon.type,
+        minSubtotal: coupon.minSubtotal,
+        freeDelivery: Boolean(result.freeDelivery),
         termsAndConditions: coupon.termsAndConditions,
         oneTimePerUser: coupon.oneTimePerUser
       },
       discountAmount: result.discount,
-      cashbackCoins: result.cashbackCoins
+      cashbackCoins: result.cashbackCoins,
+      freeDelivery: Boolean(result.freeDelivery)
     });
   });
   app.get("/api/referrals/me", requireAuth, (req, res) => {
@@ -1755,14 +1947,30 @@ async function startServer() {
       });
     }
     const subtotal = builtItems.reduce((acc, i) => acc + i.lineTotal, 0);
-    if (subtotal < store.db.storeSettings.minOrderSubtotal) {
-      res.status(400).json({ error: `Minimum order subtotal is \u20B9${store.db.storeSettings.minOrderSubtotal}.` });
+    const linkedEmail = linkedUser?.contactEmail || linkedUser?.email || "";
+    const linkedPhone10 = normalizePromoPhone(cleanPhone || linkedUser?.phone);
+    const userFirst20Claim = getFirst20Claim(linkedUser?.id, linkedPhone10, linkedEmail);
+    const hasActiveFirst20 = Boolean(userFirst20Claim && !userFirst20Claim.redeemedAt);
+    const first20MinOrder = Number(getFirst20Promo().minOrderSubtotal || 99);
+    const explicitFirst20 = Boolean(couponCode && typeof couponCode === "string" && isFirst20Code(couponCode));
+    const effectiveMinSubtotal =
+      explicitFirst20 || (hasActiveFirst20 && !couponCode)
+        ? first20MinOrder
+        : store.db.storeSettings.minOrderSubtotal;
+    if (subtotal < effectiveMinSubtotal) {
+      res.status(400).json({
+        error:
+          effectiveMinSubtotal === first20MinOrder && hasActiveFirst20
+            ? `FIRST20 offer ke liye minimum order \u20B9${first20MinOrder} hona zaroori hai (\u20B9${first20MinOrder} se kam order allowed nahi).`
+            : `Minimum order subtotal is \u20B9${effectiveMinSubtotal}.`
+      });
       return;
     }
     let couponDiscount = 0;
     let walletCoinsUsed = 0;
     let walletPenaltyApplied = 0;
     let cashbackEarned = 0;
+    let freeDeliveryByCoupon = false;
     let appliedCode;
     let appliedCouponObj = null;
     const wantsWalletCoins = Boolean(applyWalletCoins || applyWalletCredit);
@@ -1774,19 +1982,26 @@ async function startServer() {
       res.status(400).json({ error: "Wallet coins and coupon codes cannot be combined on the same order." });
       return;
     }
-    if (couponCode && String(couponCode).trim()) {
-      const coupon = store.db.coupons.find((c) => c.code.toUpperCase() === String(couponCode).trim().toUpperCase());
+    const effectiveCouponInput =
+      couponCode && String(couponCode).trim()
+        ? String(couponCode).trim()
+        : hasActiveFirst20 && !wantsWalletCoins
+          ? userFirst20Claim.couponCode || FIRST20_COUPON_CODE
+          : "";
+    if (effectiveCouponInput) {
+      const coupon = resolveCouponByCode(effectiveCouponInput);
       if (!coupon) {
         res.status(404).json({ error: "Invalid coupon code." });
         return;
       }
-      const check = computeCouponDiscount(coupon, builtItems, subtotal, linkedUser?.id, cleanPhone);
+      const check = computeCouponDiscount(coupon, builtItems, subtotal, linkedUser?.id, linkedPhone10, linkedEmail);
       if (!check.valid) {
         res.status(400).json({ error: check.reason || "Coupon cannot be applied." });
         return;
       }
       couponDiscount = check.discount;
       cashbackEarned = check.cashbackCoins;
+      freeDeliveryByCoupon = Boolean(check.freeDelivery);
       appliedCode = coupon.code;
       appliedCouponObj = coupon;
       if (!Array.isArray(coupon.usedByUserIds)) coupon.usedByUserIds = [];
@@ -1794,8 +2009,12 @@ async function startServer() {
         coupon.usedByUserIds.push(linkedUser.id);
       }
       if (!Array.isArray(coupon.usedByPhones)) coupon.usedByPhones = [];
-      if (!coupon.usedByPhones.includes(cleanPhone)) {
-        coupon.usedByPhones.push(cleanPhone);
+      if (linkedPhone10.length >= 10 && !coupon.usedByPhones.some((p) => normalizePromoPhone(p) === linkedPhone10)) {
+        coupon.usedByPhones.push(linkedPhone10);
+      }
+      if (!Array.isArray(coupon.usedByEmails)) coupon.usedByEmails = [];
+      if (linkedEmail && !coupon.usedByEmails.some((e) => normalizePromoEmail(e) === normalizePromoEmail(linkedEmail))) {
+        coupon.usedByEmails.push(normalizePromoEmail(linkedEmail));
       }
     }
     if (linkedUser && (linkedUser.walletCoins || 0) < 0) {
@@ -1810,7 +2029,10 @@ async function startServer() {
       }
     }
     const discountAmount = Math.min(subtotal, couponDiscount + walletCoinsUsed);
-    const deliveryFee = subtotal >= store.db.storeSettings.freeDeliveryAbove ? 0 : store.db.storeSettings.deliveryFee;
+    const deliveryFee =
+      freeDeliveryByCoupon || subtotal >= store.db.storeSettings.freeDeliveryAbove
+        ? 0
+        : store.db.storeSettings.deliveryFee;
     const safeTip = Math.max(0, Math.min(500, Number(tipAmount) || 0));
     const totalAmount = Math.max(0, subtotal - discountAmount + walletPenaltyApplied + deliveryFee + safeTip);
     for (const item of builtItems) {
@@ -1826,8 +2048,14 @@ async function startServer() {
     }
     const orderCount = store.db.orders.length + 2040;
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const orderId = `ord_${crypto.randomUUID().slice(0, 8)}`;
+    if (appliedCouponObj?.isFirst20Promo && userFirst20Claim) {
+      userFirst20Claim.redeemedAt = nowIso;
+      userFirst20Claim.redeemedOrderId = orderId;
+      if (linkedUser) linkedUser.first20CouponUsed = true;
+    }
     const order = {
-      id: `ord_${crypto.randomUUID().slice(0, 8)}`,
+      id: orderId,
       orderNumber: `ITN-${orderCount}`,
       userId: req.authUser?.id || linkedUser?.id,
       customerName: String(customerName).trim(),
@@ -1844,6 +2072,7 @@ async function startServer() {
       walletPenaltyApplied,
       cashbackEarned,
       couponCode: appliedCode,
+      freeDeliveryApplied: freeDeliveryByCoupon,
       deliveryFee,
       tipAmount: safeTip,
       totalAmount,
@@ -3157,6 +3386,10 @@ async function startServer() {
       stories: store.db.stories.map((st) => toClientStory(st, baseUrl)),
       banners: store.db.banners,
       users: store.db.users.map(sanitizeUser),
+      first20Promo: {
+        ...getFirst20Summary(),
+        claims: getFirst20Promo().claims
+      },
       posts: store.db.communityPosts,
       ideas: store.db.ideas,
       projects: store.db.projects,
