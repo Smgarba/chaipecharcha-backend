@@ -50,11 +50,40 @@ import {
 import {
   getCloudinaryPublicStatus,
   isCloudinaryConfigured,
+  isSafeRemoteAssetUrl,
   maybeUploadDataUrlToCloudinary,
   resolveLocalAssetPath,
   uploadImageToCloudinary,
   uploadLocalFileToCloudinary
 } from "./cloudinaryService.js";
+import {
+  attachSseClient,
+  cacheStats,
+  checkCustomerQuota,
+  computeAuditHash,
+  createAdminGatewayMiddleware,
+  createDdosBurstGuard,
+  createPoolMiddleware,
+  createSignedResourceToken,
+  createWafMiddleware,
+  egressStats,
+  encryptField,
+  getAdminGatewayStatus,
+  getEgressAllowlist,
+  getEventStreamStats,
+  getQuotaSummary,
+  getResourcePoolsSnapshot,
+  invalidateSingleFlightCache,
+  isFieldEncryptionEnvConfigured,
+  maskIpAddress,
+  parseDeviceLabel,
+  priorityQueue,
+  publishStreamEvent,
+  singleFlightCache,
+  verifyAuditChain,
+  verifySignedResourceToken,
+  wafStats
+} from "./productionReady.js";
 let activeSocketIo = null;
 const BACKEND_ONLY = Boolean(
   process.argv.includes("--backend-only") ||
@@ -149,7 +178,7 @@ function clearSessionCookie(res) {
 function hashSessionToken(token) {
   return crypto.createHash("sha256").update(String(token || "")).digest("hex");
 }
-function issuePersistentSession(userId) {
+function issuePersistentSession(userId, meta = {}) {
   const token = signToken(userId);
   const now = Date.now();
   const expiresAt = now + 30 * 24 * 60 * 60 * 1e3;
@@ -159,6 +188,9 @@ function issuePersistentSession(userId) {
     id: `sess_${crypto.randomUUID().slice(0, 10)}`,
     tokenHash: hashSessionToken(token),
     userId,
+    deviceLabel: parseDeviceLabel(meta.userAgent || ""),
+    ipPrefix: maskIpAddress(meta.ip || ""),
+    lastSeenAt: new Date(now).toISOString(),
     expiresAt,
     createdAt: new Date(now).toISOString()
   });
@@ -214,7 +246,8 @@ function requireAdmin(req, res, next) {
 }
 function recordAudit(actor, action, target, details) {
   if (!Array.isArray(store.db.auditLogs)) store.db.auditLogs = [];
-  store.db.auditLogs.unshift({
+  const prevHash = store.db.auditLogs[0]?.hash || "GENESIS";
+  const entry = {
     id: `aud_${crypto.randomUUID().slice(0, 8)}`,
     actorId: actor?.id,
     actorName: actor?.fullName || "System",
@@ -222,11 +255,16 @@ function recordAudit(actor, action, target, details) {
     action,
     target,
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-    details
-  });
-  if (store.db.auditLogs.length > 250) {
-    store.db.auditLogs = store.db.auditLogs.slice(0, 250);
+    details,
+    prevHash
+  };
+  entry.hash = computeAuditHash(entry);
+  store.db.auditLogs.unshift(entry);
+  if (store.db.auditLogs.length > 500) {
+    store.db.auditLogs = store.db.auditLogs.slice(0, 500);
   }
+  publishStreamEvent("audit", { id: entry.id, action, target, actorName: entry.actorName, timestamp: entry.timestamp });
+  invalidateSingleFlightCache("report:");
 }
 function createNotification(userId, title, body, route, opts = {}) {
   return notifyUser(
@@ -575,6 +613,7 @@ async function startServer() {
     res.setHeader("X-Instance-Id", INSTANCE_ID);
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Permissions-Policy", "camera=(), microphone=(self), geolocation=(self)");
     next();
   });
 
@@ -643,7 +682,10 @@ async function startServer() {
         res.setHeader("Access-Control-Allow-Origin", reqOrigin);
         res.setHeader("Access-Control-Allow-Credentials", "true");
         res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
-        res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,Accept,X-Requested-With,X-Request-Id");
+        res.setHeader(
+          "Access-Control-Allow-Headers",
+          "Content-Type,Authorization,Accept,X-Requested-With,X-Request-Id,X-Admin-Gateway-Key,Last-Event-ID"
+        );
         res.setHeader("Access-Control-Max-Age", "86400");
       } else if (!blockedOriginLogged.has(reqOrigin)) {
         blockedOriginLogged.add(reqOrigin);
@@ -903,7 +945,277 @@ async function startServer() {
     next();
   });
   app.use(express.json({ limit: "16mb" }));
+  app.use(createDdosBurstGuard());
+  app.use(createWafMiddleware());
+  app.use("/api/auth", createPoolMiddleware("auth", 50));
+  app.use("/api/orders", createPoolMiddleware("checkout", 60));
+  app.use("/api/admin", createAdminGatewayMiddleware(), createPoolMiddleware("admin", 40));
   app.use(attachUser);
+  // Public minimal service discovery / health snapshot
+  app.get("/api/system/status", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      ok: !isDraining,
+      service: "chuskify-api",
+      region: SERVER_REGION,
+      instanceId: INSTANCE_ID,
+      dbReady,
+      services: {
+        api: "online",
+        database: dbReady ? "online" : "initializing",
+        cloudinary: isCloudinaryConfigured() ? "configured" : "pending_keys",
+        emailOtp: getEmailConfigStatus()?.configured ? "configured" : "fallback",
+        realtime: "socketio+sse",
+        waf: "active",
+        ddosGuard: "active"
+      },
+      time: new Date().toISOString()
+    });
+  });
+
+  // Expiring HMAC-SHA256 signed download endpoint (safe CSV exports)
+  app.get("/api/signed/export/:kind", (req, res) => {
+    const kind = String(req.params.kind || "").trim().toLowerCase();
+    const { exp, sig } = req.query || {};
+    const verified = verifySignedResourceToken({ kind, id: "latest", exp, sig });
+    if (!verified.valid) {
+      res.status(403).json({ error: `Signed link ${verified.reason === "expired" ? "has expired" : "is invalid"}.` });
+      return;
+    }
+    const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    let csv = "";
+    let filename = `chuskify-${kind}.csv`;
+    if (kind === "orders") {
+      csv = [
+        ["OrderNo", "Customer", "Area", "Status", "Total", "CreatedAt"].join(","),
+        ...(store.db.orders || []).slice(0, 500).map((o) =>
+          [o.orderNumber, o.customerName, o.area, o.status, o.total, o.createdAt].map(esc).join(",")
+        )
+      ].join("\n");
+    } else if (kind === "audit") {
+      csv = [
+        ["Id", "Actor", "Role", "Action", "Target", "Timestamp", "Hash"].join(","),
+        ...(store.db.auditLogs || []).slice(0, 500).map((a) =>
+          [a.id, a.actorName, a.actorRole, a.action, a.target, a.timestamp, a.hash || ""].map(esc).join(",")
+        )
+      ].join("\n");
+    } else if (kind === "menu") {
+      csv = [
+        ["Id", "Name", "Category", "Price", "Available"].join(","),
+        ...(store.db.menuItems || []).map((m) =>
+          [m.id, m.name, m.category, m.price, m.isAvailable !== false].map(esc).join(",")
+        )
+      ].join("\n");
+    } else {
+      res.status(404).json({ error: "Unknown export type." });
+      return;
+    }
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.setHeader("Cache-Control", "no-store");
+    res.send(csv);
+  });
+
+  // Device session management for signed-in users
+  app.get("/api/auth/sessions", requireAuth, (req, res) => {
+    const currentHash = req.authToken ? hashSessionToken(req.authToken) : "";
+    const now = Date.now();
+    const list = (store.db.sessions || [])
+      .filter((s) => s.userId === req.authUser.id && Number(s.expiresAt) > now)
+      .map((s) => ({
+        id: s.id,
+        deviceLabel: s.deviceLabel || "Web Session",
+        ipPrefix: s.ipPrefix || "masked",
+        createdAt: s.createdAt,
+        lastSeenAt: s.lastSeenAt || s.createdAt,
+        expiresAt: new Date(Number(s.expiresAt)).toISOString(),
+        isCurrent: Boolean(currentHash && s.tokenHash === currentHash)
+      }));
+    res.json({ sessions: list });
+  });
+
+  app.delete("/api/auth/sessions/:id", requireAuth, (req, res) => {
+    const targetId = String(req.params.id || "");
+    const before = (store.db.sessions || []).length;
+    store.db.sessions = (store.db.sessions || []).filter(
+      (s) => !(s.id === targetId && s.userId === req.authUser.id)
+    );
+    if (store.db.sessions.length === before) {
+      res.status(404).json({ error: "Session not found." });
+      return;
+    }
+    store.save();
+    recordAudit(req.authUser, "SESSION_REVOKED", targetId, "Logged out device session");
+    res.json({ ok: true });
+  });
+
+  app.post("/api/auth/sessions/revoke-others", requireAuth, (req, res) => {
+    const currentHash = req.authToken ? hashSessionToken(req.authToken) : "";
+    const before = (store.db.sessions || []).length;
+    store.db.sessions = (store.db.sessions || []).filter(
+      (s) => s.userId !== req.authUser.id || (currentHash && s.tokenHash === currentHash)
+    );
+    const removed = before - store.db.sessions.length;
+    store.save();
+    recordAudit(req.authUser, "SESSIONS_REVOKED_OTHERS", req.authUser.id, `Removed ${removed} other device sessions`);
+    res.json({ ok: true, removed });
+  });
+
+  // Admin: Tamper-proof audit verification, SSE stream, materialized report, archival, signed export, bulk menu
+  app.get("/api/admin/audit/verify", requireAuth, requireAdmin, (_req, res) => {
+    res.json(verifyAuditChain(store.db.auditLogs || []));
+  });
+
+  app.get("/api/admin/events/stream", requireAuth, requireAdmin, (req, res) => {
+    attachSseClient(req, res);
+  });
+
+  app.get("/api/admin/reports/materialized", requireAuth, requireAdmin, async (_req, res) => {
+    const report = await singleFlightCache("report:overview", 15_000, () => {
+      const orders = store.db.orders || [];
+      const delivered = orders.filter((o) => o.status === "Delivered");
+      const grossRevenue = delivered.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
+      const pendingOrders = orders.filter((o) => !["Delivered", "Cancelled", "Rejected"].includes(o.status)).length;
+      const byArea = {};
+      for (const o of orders) {
+        const area = String(o.area || "Other");
+        byArea[area] = (byArea[area] || 0) + 1;
+      }
+      return {
+        generatedAt: new Date().toISOString(),
+        totalOrders: orders.length,
+        deliveredOrders: delivered.length,
+        pendingOrders,
+        grossRevenue: Math.round(grossRevenue * 100) / 100,
+        totalUsers: (store.db.users || []).length,
+        totalMenuItems: (store.db.menuItems || []).length,
+        availableMenuItems: (store.db.menuItems || []).filter((m) => m.isAvailable !== false).length,
+        topAreas: Object.entries(byArea)
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 6)
+          .map(([area, count]) => ({ area, count }))
+      };
+    });
+    res.json({ report, cacheStats });
+  });
+
+  app.post("/api/admin/system/archive", requireAuth, requireAdmin, (req, res) => {
+    const cutoffDays = Math.max(7, Math.min(365, Number(req.body?.daysOld) || 30));
+    const cutoffMs = Date.now() - cutoffDays * 24 * 60 * 60 * 1000;
+    if (!store.db.archivedRecords || typeof store.db.archivedRecords !== "object") {
+      store.db.archivedRecords = { activities: [], trafficEvents: [], auditSnapshots: [] };
+    }
+    const keepActivities = [];
+    let archivedActivities = 0;
+    for (const a of store.db.activities || []) {
+      const ts = new Date(a.timestamp || a.createdAt || 0).getTime();
+      if (Number.isFinite(ts) && ts > 0 && ts < cutoffMs) {
+        store.db.archivedRecords.activities.push(a);
+        archivedActivities += 1;
+      } else {
+        keepActivities.push(a);
+      }
+    }
+    store.db.activities = keepActivities;
+
+    const keepTraffic = [];
+    let archivedTraffic = 0;
+    for (const t of store.db.trafficEvents || []) {
+      const ts = new Date(t.timestamp || 0).getTime();
+      if (Number.isFinite(ts) && ts > 0 && ts < cutoffMs) {
+        store.db.archivedRecords.trafficEvents.push(t);
+        archivedTraffic += 1;
+      } else {
+        keepTraffic.push(t);
+      }
+    }
+    store.db.trafficEvents = keepTraffic;
+
+    // Keep archived arrays bounded
+    store.db.archivedRecords.activities = store.db.archivedRecords.activities.slice(-1000);
+    store.db.archivedRecords.trafficEvents = store.db.archivedRecords.trafficEvents.slice(-2000);
+
+    recordAudit(req.authUser, "DATA_ARCHIVED", `>${cutoffDays}d`, `Archived ${archivedActivities} activities, ${archivedTraffic} traffic rows`);
+    priorityQueue.enqueue("low", "archive_persist", () => store.save());
+    res.json({
+      ok: true,
+      cutoffDays,
+      archivedActivities,
+      archivedTraffic,
+      totalArchived:
+        store.db.archivedRecords.activities.length + store.db.archivedRecords.trafficEvents.length
+    });
+  });
+
+  app.post("/api/admin/system/signed-export", requireAuth, requireAdmin, (req, res) => {
+    const rawKind = String(req.body?.kind || "orders").toLowerCase();
+    const kind = ["orders", "audit", "menu"].includes(rawKind) ? rawKind : "orders";
+    const ttlSeconds = Math.max(60, Math.min(3600, Number(req.body?.ttlSeconds) || 300));
+    const token = createSignedResourceToken({ kind, id: "latest", ttlSeconds });
+    const url = `/api/signed/export/${kind}?exp=${token.exp}&sig=${encodeURIComponent(token.sig)}`;
+    recordAudit(req.authUser, "SIGNED_EXPORT_CREATED", kind, `Expires at ${token.expiresAt}`);
+    store.save();
+    res.json({ ok: true, kind, url, expiresAt: token.expiresAt, ttlSeconds });
+  });
+
+  app.post("/api/admin/menu/bulk-availability", requireAuth, requireAdmin, (req, res) => {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
+    const isAvailable = Boolean(req.body?.isAvailable);
+    if (ids.length === 0) {
+      res.status(400).json({ error: "Select at least one menu item." });
+      return;
+    }
+    const idSet = new Set(ids);
+    let updated = 0;
+    for (const item of store.db.menuItems || []) {
+      if (idSet.has(String(item.id))) {
+        item.isAvailable = isAvailable;
+        updated += 1;
+      }
+    }
+    recordAudit(req.authUser, "MENU_BULK_AVAILABILITY", `${updated} items`, `Set available=${isAvailable}`);
+    invalidateSingleFlightCache("report:");
+    store.save();
+    io.emit("menu:updated", { menuItems: store.db.menuItems });
+    res.json({ ok: true, updated, isAvailable });
+  });
+
+  app.get("/api/admin/system/production-status", requireAuth, requireAdmin, (_req, res) => {
+    const auditVerification = verifyAuditChain(store.db.auditLogs || []);
+    const sampleEncrypted = encryptField("ok");
+    res.json({
+      instanceId: INSTANCE_ID,
+      region: SERVER_REGION,
+      uptimeSec: Math.round(process.uptime()),
+      waf: {
+        inspected: wafStats.inspected,
+        blocked: wafStats.blocked,
+        ddosThrottled: wafStats.ddosThrottled,
+        recentEvents: wafStats.recentEvents.slice(0, 10)
+      },
+      fieldEncryption: {
+        algorithm: "AES-256-GCM",
+        envKeyConfigured: isFieldEncryptionEnvConfigured(),
+        selfTestOk: sampleEncrypted.startsWith("enc:v1:")
+      },
+      adminGateway: getAdminGatewayStatus(),
+      egress: {
+        allowlistCount: getEgressAllowlist().length,
+        ...egressStats
+      },
+      auditChain: auditVerification,
+      quotas: getQuotaSummary(),
+      cache: cacheStats,
+      queue: priorityQueue.getStats(),
+      pools: getResourcePoolsSnapshot(),
+      eventStream: getEventStreamStats(),
+      archived: {
+        activities: (store.db.archivedRecords?.activities || []).length,
+        trafficEvents: (store.db.archivedRecords?.trafficEvents || []).length
+      },
+      activeSessions: (store.db.sessions || []).filter((s) => Number(s.expiresAt) > Date.now()).length
+    });
+  });
   const server = http.createServer(app);
   const io = new SocketIOServer(server, {
     transports: ["websocket", "polling"],
@@ -1125,7 +1437,12 @@ async function startServer() {
       const trimmed = val.trim();
       if (!trimmed || isCloudinaryCdnUrl(trimmed)) return false;
       if (trimmed.startsWith("data:image/")) return true;
-      return Boolean(resolveLocalAssetPath(trimmed) && !assetMap[trimmed.split("?")[0]]);
+      const key = trimmed.split("?")[0];
+      if (assetMap[key] && isCloudinaryCdnUrl(assetMap[key])) return true;
+      if (resolveLocalAssetPath(key)) return true;
+      if (key.startsWith("/assets/")) return true;
+      if (/^https?:\/\//i.test(trimmed) && isSafeRemoteAssetUrl(trimmed)) return true;
+      return false;
     };
     let pending = 0;
     let migrated = 0;
@@ -1158,8 +1475,8 @@ async function startServer() {
       "frontend/src/assets/images/hero_charcha_hub_1796997196184.jpg"
     ];
     for (const rel of brandAssets) {
-      if (assetMap[rel]) migrated += 1;
-      else if (resolveLocalAssetPath(rel)) pending += 1;
+      if (assetMap[rel] && isCloudinaryCdnUrl(assetMap[rel])) migrated += 1;
+      else if (resolveLocalAssetPath(rel) || rel.startsWith("/assets/")) pending += 1;
     }
     return { pending, migrated, totalMapped: Object.keys(assetMap).length };
   };
@@ -1174,16 +1491,30 @@ async function startServer() {
     }
     cloudinaryMigrationRunning = true;
     const assetMap = getCloudinaryAssetMap();
+    const frontendOrigin = String(
+      process.env.PUBLIC_FRONTEND_URL || "https://www.chuskify.live"
+    )
+      .trim()
+      .replace(/\/+$/, "");
     let uploaded = 0;
     let skipped = 0;
+    let alreadyOnCloudinary = 0;
+    let reusedFromCache = 0;
+    let missingOrUnreachable = 0;
     let failed = 0;
     const errors = [];
+    const skippedReasons = [];
+    const pushSkipReason = (msg) => {
+      if (skippedReasons.length < 12) skippedReasons.push(msg);
+    };
 
     const migrateUrl = async (rawUrl, folder, publicIdHint) => {
       if (!rawUrl || typeof rawUrl !== "string") return rawUrl;
       const trimmed = rawUrl.trim();
-      if (!trimmed || isCloudinaryCdnUrl(trimmed)) {
+      if (!trimmed) return rawUrl;
+      if (isCloudinaryCdnUrl(trimmed)) {
         skipped += 1;
+        alreadyOnCloudinary += 1;
         return trimmed;
       }
       if (trimmed.startsWith("data:image/")) {
@@ -1193,30 +1524,50 @@ async function startServer() {
           return res.url;
         } catch (err) {
           failed += 1;
-          errors.push(String(err?.message || err));
+          errors.push(`${publicIdHint || "inline"}: ${err?.message || err}`);
           return trimmed;
         }
       }
       const key = trimmed.split("?")[0];
       if (assetMap[key] && isCloudinaryCdnUrl(assetMap[key])) {
         skipped += 1;
+        reusedFromCache += 1;
         return assetMap[key];
       }
-      const localRel = resolveLocalAssetPath(key);
-      if (!localRel) {
-        skipped += 1;
-        return trimmed;
+      const localAbs = resolveLocalAssetPath(key);
+      if (localAbs) {
+        try {
+          const res = await uploadLocalFileToCloudinary(localAbs, { folder, publicId: publicIdHint });
+          assetMap[key] = res.url;
+          uploaded += 1;
+          return res.url;
+        } catch (err) {
+          failed += 1;
+          errors.push(`${key}: ${err?.message || err}`);
+          return trimmed;
+        }
       }
-      try {
-        const res = await uploadLocalFileToCloudinary(localRel, { folder, publicId: publicIdHint });
-        assetMap[key] = res.url;
-        uploaded += 1;
-        return res.url;
-      } catch (err) {
-        failed += 1;
-        errors.push(`${key}: ${err?.message || err}`);
-        return trimmed;
+      const remoteCandidate = key.startsWith("/assets/")
+        ? `${frontendOrigin}${key}`
+        : /^https?:\/\//i.test(trimmed)
+          ? trimmed
+          : "";
+      if (remoteCandidate && isSafeRemoteAssetUrl(remoteCandidate)) {
+        try {
+          const res = await uploadImageToCloudinary(remoteCandidate, { folder, publicId: publicIdHint });
+          assetMap[key] = res.url;
+          uploaded += 1;
+          return res.url;
+        } catch (err) {
+          failed += 1;
+          errors.push(`${remoteCandidate}: ${err?.message || err}`);
+          return trimmed;
+        }
       }
+      skipped += 1;
+      missingOrUnreachable += 1;
+      pushSkipReason(`${key}: local file not found on backend server`);
+      return trimmed;
     };
 
     try {
@@ -1275,14 +1626,20 @@ async function startServer() {
       io.emit("menu:updated", { menuItems: store.db.menuItems });
       io.emit("slides:updated", { heroSlides: store.db.heroSlides.filter((s) => s.active) });
       io.emit("stories:updated", { stories: store.db.stories.filter(isStoryVisibleOnFeed) });
-      console.log(`[Cloudinary] Migration (${reason}) done: uploaded=${uploaded}, skipped=${skipped}, failed=${failed}`);
+      console.log(
+        `[Cloudinary] Migration (${reason}) done: uploaded=${uploaded}, already=${alreadyOnCloudinary}, reused=${reusedFromCache}, missing=${missingOrUnreachable}, failed=${failed}`
+      );
       return {
         ok: true,
         reason,
         uploaded,
         skipped,
+        alreadyOnCloudinary,
+        reusedFromCache,
+        missingOrUnreachable,
         failed,
         errors: errors.slice(0, 10),
+        skippedReasons,
         ...countPendingCloudinaryAssets()
       };
     } finally {
@@ -1840,7 +2197,10 @@ async function startServer() {
     if (!user.loyaltyCardExpiry) {
       user.loyaltyCardExpiry = deriveCardExpiry(user.createdAt);
     }
-    const token = issuePersistentSession(user.id);
+    const token = issuePersistentSession(user.id, {
+      userAgent: req.headers["user-agent"],
+      ip: req.clientIp || req.ip
+    });
     setSessionCookie(res, token);
     recordActivity(io, user, "auth", "USER_LOGIN", `${user.email} signed in`);
     store.save();
@@ -1866,7 +2226,7 @@ async function startServer() {
     }
     const user = findUserForEmailOtp(rawId);
     if (!user || user.phone !== cleanPhone) {
-      res.status(404).json({ error: "No matching account found for that ID and phone number." });
+      res.status(401).json({ error: "Unable to verify those account details. Please check your ID and phone number." });
       return;
     }
     const creds = hashPassword(String(newPassword));
@@ -2075,6 +2435,12 @@ async function startServer() {
     res.json({ orders: userOrders.map(enrichOrderWithPartner) });
   });
   app.post("/api/orders", requireAuth, (req, res) => {
+    const orderQuota = checkCustomerQuota("order_create", req.authUser.id);
+    if (!orderQuota.ok) {
+      res.setHeader("Retry-After", String(orderQuota.retryAfterSeconds));
+      res.status(429).json({ error: `Order limit reached (${orderQuota.limitLabel}). Please try again later.` });
+      return;
+    }
     const {
       customerName,
       customerPhone,
@@ -2613,6 +2979,12 @@ async function startServer() {
     res.json({ order: enrichOrderWithPartner(order), user: targetUser ? sanitizeUser(targetUser) : void 0 });
   });
   app.post("/api/stories", requireAuth, async (req, res) => {
+    const storyQuota = checkCustomerQuota("story_create", req.authUser.id);
+    if (!storyQuota.ok) {
+      res.setHeader("Retry-After", String(storyQuota.retryAfterSeconds));
+      res.status(429).json({ error: `Story limit reached (${storyQuota.limitLabel}). Please try again tomorrow.` });
+      return;
+    }
     const {
       title,
       caption = "",
@@ -4905,6 +5277,12 @@ async function startServer() {
     const me = req.authUser;
     if (me.isBlocked || me.isRestricted) {
       res.status(403).json({ error: "Your account is restricted from publishing posts." });
+      return;
+    }
+    const postQuota = checkCustomerQuota("post_create", me.id);
+    if (!postQuota.ok) {
+      res.setHeader("Retry-After", String(postQuota.retryAfterSeconds));
+      res.status(429).json({ error: `Post limit reached (${postQuota.limitLabel}). Please try again tomorrow.` });
       return;
     }
     const { title, body, category, imageUrl, visualTag } = req.body || {};
