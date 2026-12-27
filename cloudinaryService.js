@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_FOLDER = "chuskify";
 const MAX_BASE64_BYTES = 6_000_000;
 const DATA_IMAGE_REGEX = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
@@ -43,22 +45,50 @@ export function getCloudinaryPublicStatus() {
   };
 }
 
+export function isSafeRemoteAssetUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || "").trim());
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "::1" ||
+      host === "[::1]" ||
+      host === "0.0.0.0" ||
+      host.endsWith(".local") ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function resolveLocalAssetPath(urlPath) {
   const raw = String(urlPath || "").trim();
   if (!raw || /^https?:\/\//i.test(raw) || raw.startsWith("data:")) return null;
   const cleanRel = raw.split("?")[0].replace(/^\/+/, "");
   if (cleanRel.includes("..")) return null;
-  const candidates = [
+  const subCandidates = [
     path.join("frontend/public", cleanRel),
+    path.join("dist", cleanRel),
     path.join("frontend", cleanRel),
     path.join("public", cleanRel),
     cleanRel
   ];
-  const baseDir = path.resolve(process.cwd());
-  for (const rel of candidates) {
-    const resolved = path.resolve(baseDir, rel);
-    if (resolved.startsWith(baseDir + path.sep) && fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
-      return rel;
+  const roots = [...new Set([path.resolve(process.cwd()), REPO_ROOT])];
+  for (const baseDir of roots) {
+    for (const rel of subCandidates) {
+      const resolved = path.resolve(baseDir, rel);
+      if (resolved.startsWith(baseDir + path.sep) && fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+        return resolved;
+      }
     }
   }
   return null;
@@ -171,10 +201,18 @@ export async function uploadImageToCloudinary(fileDataUrlOrUrl, opts = {}) {
 /**
  * Safely uploads a local image inside this workspace to Cloudinary.
  */
-export async function uploadLocalFileToCloudinary(relativeFilePath, opts = {}) {
-  const baseDir = path.resolve(process.cwd());
-  const resolved = path.resolve(baseDir, String(relativeFilePath || ""));
-  if (!resolved.startsWith(baseDir + path.sep) || !fs.existsSync(resolved)) {
+export async function uploadLocalFileToCloudinary(filePathInput, opts = {}) {
+  const rawPath = String(filePathInput || "");
+  const roots = [...new Set([path.resolve(process.cwd()), REPO_ROOT])];
+  let resolved = null;
+  for (const baseDir of roots) {
+    const candidate = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseDir, rawPath);
+    if (candidate.startsWith(baseDir + path.sep) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      resolved = candidate;
+      break;
+    }
+  }
+  if (!resolved) {
     throw new Error("Local image file not found.");
   }
   const ext = path.extname(resolved).toLowerCase().replace(".", "");
