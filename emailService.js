@@ -195,7 +195,7 @@ function buildOtpEmailContent({ name, otp, expiryMinutes }) {
   return { subject, text, html };
 }
 
-export async function sendOtpEmail({ to, name, otp }) {
+async function sendViaBrevo({ to, name, subject, text, html, headers, includeErrorBody = false }) {
   const cleanTo = String(to || "").trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanTo)) {
     const err = new Error("Invalid recipient email address.");
@@ -212,9 +212,6 @@ export async function sendOtpEmail({ to, name, otp }) {
     throw err;
   }
 
-  const { expiryMinutes } = getOtpPolicy();
-  const { subject, text, html } = buildOtpEmailContent({ name, otp, expiryMinutes });
-
   const resp = await fetch("https://api.brevo.com/v3/smtp/email", {
     method: "POST",
     headers: {
@@ -227,20 +224,46 @@ export async function sendOtpEmail({ to, name, otp }) {
       to: [{ email: cleanTo, name: name || undefined }],
       subject,
       textContent: text,
-      htmlContent: html
+      htmlContent: html,
+      ...(headers ? { headers } : {})
     }),
     signal: AbortSignal.timeout(12000)
   });
 
   if (!resp.ok) {
-    const errText = await resp.text().catch(() => "");
-    const err = new Error(`Brevo API error (${resp.status}): ${errText.slice(0, 200)}`);
+    const errText = includeErrorBody ? await resp.text().catch(() => "") : "";
+    const detail = errText ? `: ${errText.slice(0, 200)}` : ".";
+    const err = new Error(`Brevo API error (${resp.status})${detail}`);
     err.code = "EMAIL_SEND_FAILED";
     throw err;
   }
 
   const data = await resp.json().catch(() => ({}));
   return { delivered: true, provider: "brevo", messageId: data?.messageId || "" };
+}
+
+export async function sendOtpEmail({ to, name, otp }) {
+  const { expiryMinutes } = getOtpPolicy();
+  const { subject, text, html } = buildOtpEmailContent({ name, otp, expiryMinutes });
+  return sendViaBrevo({ to, name, subject, text, html, includeErrorBody: true });
+}
+
+export async function sendMarketingEmail({ to, name, subject, text, html, unsubscribeUrl }) {
+  const safeUnsub = /^https:\/\//i.test(String(unsubscribeUrl || "")) ? String(unsubscribeUrl) : "";
+  const headers = safeUnsub
+    ? {
+        "List-Unsubscribe": `<${safeUnsub}>`,
+        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"
+      }
+    : undefined;
+  return sendViaBrevo({
+    to,
+    name,
+    subject: String(subject || "Chuskify Update").slice(0, 180),
+    text: String(text || ""),
+    html: String(html || ""),
+    headers
+  });
 }
 
 export {
