@@ -706,3 +706,176 @@ export function getEventStreamStats() {
     latestEventId: sseSeq
   };
 }
+
+// ============================================================================
+// 13. REQUEST ID TRACKING & SENSITIVE LOG REDACTION
+// ============================================================================
+const SENSITIVE_KEY_PATTERN = /^(password|newPassword|oldPassword|passwordHash|salt|otp|emailOtp|emailOtpHash|token|accessToken|refreshToken|authorization|apiKey|apiSecret|secret|cookie|set-cookie|utrNumber)$/i;
+
+export function redactSensitiveData(value, depth = 0) {
+  if (depth > 4 || value === null || value === undefined) return value;
+  if (typeof value === "string") {
+    return value
+      .replace(/\b(Bearer\s+)[A-Za-z0-9\-_.]+/gi, "$1[REDACTED]")
+      .replace(/\b\d{6}\b(?=\s*(is your|otp|code))/gi, "[OTP_REDACTED]");
+  }
+  if (Array.isArray(value)) {
+    return value.slice(0, 20).map((item) => redactSensitiveData(item, depth + 1));
+  }
+  if (typeof value === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = SENSITIVE_KEY_PATTERN.test(k) ? "[REDACTED]" : redactSensitiveData(v, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+export function createRequestIdMiddleware() {
+  return (req, res, next) => {
+    const incoming = String(req.headers["x-request-id"] || "").trim();
+    const requestId =
+      incoming && /^[a-zA-Z0-9._-]{8,64}$/.test(incoming)
+        ? incoming
+        : `req_${crypto.randomBytes(8).toString("hex")}`;
+    req.requestId = requestId;
+    res.setHeader("X-Request-Id", requestId);
+    next();
+  };
+}
+
+// ============================================================================
+// 14. LOGIN BRUTE-FORCE LOCKOUT (5 FAILED ATTEMPTS / 15 MIN / ACCOUNT)
+// ============================================================================
+const loginAttemptsMap = new Map();
+const LOGIN_MAX_FAILS = 5;
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+export const loginLockoutStats = { failedAttempts: 0, lockoutsTriggered: 0, blockedWhileLocked: 0 };
+
+const loginCleanup = setInterval(() => {
+  const now = Date.now();
+  for (const [k, rec] of loginAttemptsMap) {
+    if (now > rec.lockedUntil && now > rec.resetAt) loginAttemptsMap.delete(k);
+  }
+}, 60_000);
+if (typeof loginCleanup.unref === "function") loginCleanup.unref();
+
+function buildLoginKey(identifier, ip) {
+  return `${String(identifier || "").trim().toLowerCase()}|${String(ip || "unknown")}`;
+}
+
+export function checkLoginLockout(identifier, ip) {
+  const rec = loginAttemptsMap.get(buildLoginKey(identifier, ip));
+  if (!rec) return { locked: false, retryAfterSeconds: 0 };
+  const now = Date.now();
+  if (rec.lockedUntil && now < rec.lockedUntil) {
+    loginLockoutStats.blockedWhileLocked += 1;
+    return {
+      locked: true,
+      retryAfterSeconds: Math.max(1, Math.ceil((rec.lockedUntil - now) / 1000))
+    };
+  }
+  return { locked: false, retryAfterSeconds: 0 };
+}
+
+export function recordFailedLogin(identifier, ip) {
+  const key = buildLoginKey(identifier, ip);
+  const now = Date.now();
+  let rec = loginAttemptsMap.get(key);
+  if (!rec || now > rec.resetAt) {
+    rec = { count: 0, resetAt: now + LOGIN_WINDOW_MS, lockedUntil: 0 };
+  }
+  rec.count += 1;
+  loginLockoutStats.failedAttempts += 1;
+  if (rec.count >= LOGIN_MAX_FAILS) {
+    rec.lockedUntil = now + LOGIN_WINDOW_MS;
+    loginLockoutStats.lockoutsTriggered += 1;
+  }
+  loginAttemptsMap.set(key, rec);
+  return {
+    attemptsRemaining: Math.max(0, LOGIN_MAX_FAILS - rec.count),
+    locked: rec.count >= LOGIN_MAX_FAILS
+  };
+}
+
+export function clearFailedLogins(identifier, ip) {
+  loginAttemptsMap.delete(buildLoginKey(identifier, ip));
+}
+
+// ============================================================================
+// 15. ORDER IDEMPOTENCY GUARD (PREVENT DUPLICATE SUBMISSIONS / REPLAYS)
+// ============================================================================
+const idempotencyCache = new Map();
+const IDEMPOTENCY_TTL_MS = 15 * 60 * 1000;
+export const idempotencyStats = { stored: 0, replayed: 0 };
+
+const idemCleanup = setInterval(() => {
+  const now = Date.now();
+  for (const [k, rec] of idempotencyCache) {
+    if (now > rec.expiresAt) idempotencyCache.delete(k);
+  }
+}, 60_000);
+if (typeof idemCleanup.unref === "function") idemCleanup.unref();
+
+export function normalizeIdempotencyKey(rawKey) {
+  const cleaned = String(rawKey || "").trim();
+  if (!cleaned || cleaned.length > 128 || !/^[a-zA-Z0-9._:-]+$/.test(cleaned)) {
+    return "";
+  }
+  return cleaned;
+}
+
+export function getIdempotentOrderResponse(userId, rawKey) {
+  const key = normalizeIdempotencyKey(rawKey);
+  if (!key) return null;
+  const entry = idempotencyCache.get(`${String(userId)}:${key}`);
+  if (!entry || Date.now() > entry.expiresAt) return null;
+  idempotencyStats.replayed += 1;
+  return entry.payload;
+}
+
+export function setIdempotentOrderResponse(userId, rawKey, payload) {
+  const key = normalizeIdempotencyKey(rawKey);
+  if (!key || !payload) return;
+  idempotencyCache.set(`${String(userId)}:${key}`, {
+    payload,
+    expiresAt: Date.now() + IDEMPOTENCY_TTL_MS
+  });
+  idempotencyStats.stored += 1;
+}
+
+// ============================================================================
+// 16. SIGNED EMAIL UNSUBSCRIBE TOKENS (ONE-CLICK / MARKETING PREFERENCES)
+// ============================================================================
+export function createEmailUnsubscribeToken({ userId, email, ttlSeconds = 30 * 24 * 3600 }) {
+  const exp = Math.floor(Date.now() / 1000) + Math.max(3600, Number(ttlSeconds) || 30 * 24 * 3600);
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  const payload = Buffer.from(JSON.stringify({ uid: String(userId || ""), email: cleanEmail, exp }), "utf8").toString("base64url");
+  const sig = crypto.createHmac("sha256", getSignedUrlSecret()).update(`unsub|${payload}`).digest("base64url");
+  return `${payload}.${sig}`;
+}
+
+export function verifyEmailUnsubscribeToken(token) {
+  const raw = String(token || "").trim();
+  const dotIdx = raw.indexOf(".");
+  if (dotIdx <= 0) return { valid: false, reason: "malformed_token" };
+  const payload = raw.slice(0, dotIdx);
+  const sig = raw.slice(dotIdx + 1);
+  if (!payload || !sig) return { valid: false, reason: "malformed_token" };
+  const expected = crypto.createHmac("sha256", getSignedUrlSecret()).update(`unsub|${payload}`).digest("base64url");
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return { valid: false, reason: "invalid_signature" };
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    if (!parsed.exp || parsed.exp < Math.floor(Date.now() / 1000)) {
+      return { valid: false, reason: "expired" };
+    }
+    return { valid: true, userId: String(parsed.uid || ""), email: String(parsed.email || "").toLowerCase() };
+  } catch {
+    return { valid: false, reason: "invalid_payload" };
+  }
+}
