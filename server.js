@@ -60,10 +60,14 @@ import {
   attachSseClient,
   cacheStats,
   checkCustomerQuota,
+  checkLoginLockout,
+  clearFailedLogins,
   computeAuditHash,
   createAdminGatewayMiddleware,
   createDdosBurstGuard,
+  createEmailUnsubscribeToken,
   createPoolMiddleware,
+  createRequestIdMiddleware,
   createSignedResourceToken,
   createWafMiddleware,
   egressStats,
@@ -71,16 +75,23 @@ import {
   getAdminGatewayStatus,
   getEgressAllowlist,
   getEventStreamStats,
+  getIdempotentOrderResponse,
   getQuotaSummary,
   getResourcePoolsSnapshot,
+  idempotencyStats,
   invalidateSingleFlightCache,
   isFieldEncryptionEnvConfigured,
+  loginLockoutStats,
   maskIpAddress,
   parseDeviceLabel,
   priorityQueue,
   publishStreamEvent,
+  recordFailedLogin,
+  redactSensitiveData,
+  setIdempotentOrderResponse,
   singleFlightCache,
   verifyAuditChain,
+  verifyEmailUnsubscribeToken,
   verifySignedResourceToken,
   wafStats
 } from "./productionReady.js";
@@ -607,7 +618,8 @@ async function startServer() {
   const trustProxyHops = Number.parseInt(String(process.env.TRUST_PROXY_HOPS || ""), 10);
   app.set("trust proxy", Number.isFinite(trustProxyHops) && trustProxyHops > 0 ? trustProxyHops : true);
 
-  // Load balancer identity & baseline security headers
+  // Load balancer identity, request ID & baseline security headers
+  app.use(createRequestIdMiddleware());
   app.use((req, res, next) => {
     req.clientIp = getClientIp(req);
     res.setHeader("X-Instance-Id", INSTANCE_ID);
@@ -684,7 +696,11 @@ async function startServer() {
         res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
         res.setHeader(
           "Access-Control-Allow-Headers",
-          "Content-Type,Authorization,Accept,X-Requested-With,X-Request-Id,X-Admin-Gateway-Key,Last-Event-ID"
+          "Content-Type,Authorization,Accept,X-Requested-With,X-Request-Id,X-Admin-Gateway-Key,Last-Event-ID,Idempotency-Key"
+        );
+        res.setHeader(
+          "Access-Control-Expose-Headers",
+          "X-Request-Id,X-Idempotent-Replay,Retry-After"
         );
         res.setHeader("Access-Control-Max-Age", "86400");
       } else if (!blockedOriginLogged.has(reqOrigin)) {
@@ -1175,8 +1191,9 @@ async function startServer() {
     }
     recordAudit(req.authUser, "MENU_BULK_AVAILABILITY", `${updated} items`, `Set available=${isAvailable}`);
     invalidateSingleFlightCache("report:");
-    store.save();
-    io.emit("menu:updated", { menuItems: store.db.menuItems });
+    store.save({ collections: ["menuItems", "auditLogs"] });
+    const baseUrl = getMediaBaseUrl(req);
+    io.emit("menu:updated", { menuItems: store.db.menuItems.map((m) => toClientMenuItem(m, baseUrl)) });
     res.json({ ok: true, updated, isAvailable });
   });
 
@@ -1209,6 +1226,8 @@ async function startServer() {
       queue: priorityQueue.getStats(),
       pools: getResourcePoolsSnapshot(),
       eventStream: getEventStreamStats(),
+      loginLockout: loginLockoutStats,
+      idempotency: idempotencyStats,
       archived: {
         activities: (store.db.archivedRecords?.activities || []).length,
         trafficEvents: (store.db.archivedRecords?.trafficEvents || []).length
@@ -2165,11 +2184,31 @@ async function startServer() {
       res.status(400).json({ error: "Email, username, or @chuskify.live ID and password are required." });
       return;
     }
+    const clientIp = req.clientIp || req.ip || "unknown";
+    const lockout = checkLoginLockout(rawId, clientIp);
+    if (lockout.locked) {
+      res.setHeader("Retry-After", String(lockout.retryAfterSeconds));
+      res.status(429).json({
+        error: `Too many failed sign-in attempts. Please wait ${Math.ceil(lockout.retryAfterSeconds / 60)} minute(s) and try again.`,
+        retryAfterSeconds: lockout.retryAfterSeconds
+      });
+      return;
+    }
     const user = findUserForEmailOtp(rawId);
     if (!user || !verifyPassword(String(password), user.passwordHash, user.salt)) {
+      const failState = recordFailedLogin(rawId, clientIp);
+      if (failState.locked) {
+        res.setHeader("Retry-After", "900");
+        res.status(429).json({
+          error: "Too many failed sign-in attempts. Account login temporarily locked for 15 minutes.",
+          retryAfterSeconds: 900
+        });
+        return;
+      }
       res.status(401).json({ error: "Invalid credentials. Check your email/ID and password." });
       return;
     }
+    clearFailedLogins(rawId, clientIp);
     if (user.isBlocked) {
       res.status(403).json({ error: "This account has been blocked by the Admin team." });
       return;
@@ -2199,7 +2238,7 @@ async function startServer() {
     }
     const token = issuePersistentSession(user.id, {
       userAgent: req.headers["user-agent"],
-      ip: req.clientIp || req.ip
+      ip: clientIp
     });
     setSessionCookie(res, token);
     recordActivity(io, user, "auth", "USER_LOGIN", `${user.email} signed in`);
@@ -2221,7 +2260,7 @@ async function startServer() {
     const rawId = String(identifier || "").trim().toLowerCase();
     const cleanPhone = String(phone || "").replace(/\D/g, "");
     if (!rawId || cleanPhone.length < 10 || !newPassword || String(newPassword).length < 6) {
-      res.status(400).json({ error: "Provide your email/@chuskify.live ID, registered phone, and a 6+ char password." });
+      res.status(400).json({ error: "Provide your email/@chuskify.live ID, registered phone, and a 6+ char password (12+ chars recommended)." });
       return;
     }
     const user = findUserForEmailOtp(rawId);
@@ -2232,8 +2271,58 @@ async function startServer() {
     const creds = hashPassword(String(newPassword));
     user.passwordHash = creds.passwordHash;
     user.salt = creds.salt;
+    user.passwordChangedAt = new Date().toISOString();
+    // Revoke all active sessions after password reset
+    let revokedSessions = 0;
+    if (Array.isArray(store.db.sessions)) {
+      const before = store.db.sessions.length;
+      store.db.sessions = store.db.sessions.filter((s) => s.userId !== user.id);
+      revokedSessions = before - store.db.sessions.length;
+    }
+    clearSessionCookie(res);
+    recordActivity(io, user, "auth", "PASSWORD_RESET", `Password reset (${revokedSessions} old session(s) revoked)`);
     store.save();
-    res.json({ ok: true, message: "Password updated cleanly. You may now sign in." });
+    res.json({
+      ok: true,
+      revokedSessions,
+      message: "Password updated cleanly and previous sessions signed out. You may now sign in."
+    });
+  });
+
+  // One-click signed marketing email unsubscribe (preserves transactional OTP/order emails)
+  const handleEmailUnsubscribe = (req, res) => {
+    const token = String(req.query?.token || req.body?.token || "").trim();
+    const verified = verifyEmailUnsubscribeToken(token);
+    if (!verified.valid) {
+      res.status(400).json({ error: "Invalid or expired unsubscribe link.", reason: verified.reason });
+      return;
+    }
+    const user = (store.db.users || []).find(
+      (u) =>
+        (verified.userId && u.id === verified.userId) ||
+        (verified.email && String(u.contactEmail || u.email || "").trim().toLowerCase() === verified.email)
+    );
+    if (user) {
+      user.marketingOptOut = true;
+      user.marketingOptOutAt = new Date().toISOString();
+      store.save();
+    }
+    res.json({
+      ok: true,
+      marketingOptOut: true,
+      message: "You are unsubscribed from promotional emails. Order updates and OTP verification emails will still arrive."
+    });
+  };
+  app.get("/api/email/unsubscribe", handleEmailUnsubscribe);
+  app.post("/api/email/unsubscribe", handleEmailUnsubscribe);
+  app.get("/api/email/unsubscribe-link", requireAuth, (req, res) => {
+    const email = String(req.authUser.contactEmail || req.authUser.email || "").trim().toLowerCase();
+    const token = createEmailUnsubscribeToken({ userId: req.authUser.id, email });
+    res.json({
+      token,
+      unsubscribePath: `/api/email/unsubscribe?token=${encodeURIComponent(token)}`,
+      marketingOptOut: Boolean(req.authUser.marketingOptOut)
+    });
   });
   app.patch("/api/users/me", requireAuth, (req, res) => {
     const user = req.authUser;
@@ -2435,6 +2524,15 @@ async function startServer() {
     res.json({ orders: userOrders.map(enrichOrderWithPartner) });
   });
   app.post("/api/orders", requireAuth, (req, res) => {
+    const idempotencyKey = String(req.headers["idempotency-key"] || req.body?.idempotencyKey || "").trim();
+    if (idempotencyKey) {
+      const cached = getIdempotentOrderResponse(req.authUser.id, idempotencyKey);
+      if (cached) {
+        res.setHeader("X-Idempotent-Replay", "true");
+        res.status(200).json(cached);
+        return;
+      }
+    }
     const orderQuota = checkCustomerQuota("order_create", req.authUser.id);
     if (!orderQuota.ok) {
       res.setHeader("Retry-After", String(orderQuota.retryAfterSeconds));
@@ -2499,7 +2597,8 @@ async function startServer() {
         res.status(400).json({ error: `Item ${raw.name || raw.menuItemId} is currently unavailable.` });
         return;
       }
-      const qty = Math.max(1, Math.min(25, Number(raw.qty) || 1));
+      const parsedQty = Number(raw.qty);
+      const qty = Number.isFinite(parsedQty) ? Math.max(1, Math.min(25, Math.round(parsedQty))) : 1;
       const variantObj = menuItem.variants.find((v) => v.name === raw.variantName);
       const addonList = Array.isArray(raw.addonNames) ? raw.addonNames : [];
       const addonPrice = addonList.reduce((acc, aName) => {
@@ -2805,7 +2904,11 @@ async function startServer() {
     );
     store.save({ collections: appliedCouponObj ? [...ORDER_HOT_COLLECTIONS, "coupons"] : ORDER_HOT_COLLECTIONS });
     emitOrderEvent("order:created", order);
-    res.status(201).json({ order, user: linkedUser ? sanitizeUser(linkedUser) : void 0 });
+    const responsePayload = { order, user: linkedUser ? sanitizeUser(linkedUser) : void 0 };
+    if (idempotencyKey) {
+      setIdempotentOrderResponse(req.authUser.id, idempotencyKey, responsePayload);
+    }
+    res.status(201).json(responsePayload);
   });
   app.post("/api/orders/:id/cancel", requireAuth, (req, res) => {
     const order = store.db.orders.find((o) => o.id === req.params.id);
@@ -3164,25 +3267,35 @@ async function startServer() {
     );
     res.json({ stories: archived.map((st) => toClientStory(st, baseUrl)) });
   });
+  function markStoryViewedByUser(story, user) {
+    if (!Array.isArray(story.views)) story.views = [];
+    if (!user) return { changed: false };
+    let changed = false;
+    if (!story.views.some((v) => v.userId === user.id)) {
+      story.views.push({
+        userId: user.id,
+        userName: user.fullName,
+        userHandle: user.email,
+        at: new Date().toISOString()
+      });
+      changed = true;
+    }
+    if (!Array.isArray(user.seenStoryIds)) user.seenStoryIds = [];
+    if (!user.seenStoryIds.includes(story.id)) {
+      user.seenStoryIds.push(story.id);
+      changed = true;
+    }
+    if (changed) {
+      store.save();
+      io.emit("user:updated", { user: sanitizeUser(user) });
+    }
+    return { changed };
+  }
   app.post("/api/stories/:id/view", (req, res) => {
     const story = store.db.stories.find((s) => s.id === req.params.id);
     if (!story) return void res.status(404).json({ error: "Story not found." });
-    if (!Array.isArray(story.views)) story.views = [];
+    markStoryViewedByUser(story, req.authUser);
     if (req.authUser) {
-      if (!story.views.some((v) => v.userId === req.authUser.id)) {
-        story.views.push({
-          userId: req.authUser.id,
-          userName: req.authUser.fullName,
-          userHandle: req.authUser.email,
-          at: new Date().toISOString()
-        });
-      }
-      if (!Array.isArray(req.authUser.seenStoryIds)) req.authUser.seenStoryIds = [];
-      if (!req.authUser.seenStoryIds.includes(story.id)) {
-        req.authUser.seenStoryIds.push(story.id);
-      }
-      store.save();
-      io.emit("user:updated", { user: sanitizeUser(req.authUser) });
       res.json({ ok: true, viewsCount: story.views.length, user: sanitizeUser(req.authUser) });
       return;
     }
@@ -3191,22 +3304,8 @@ async function startServer() {
   app.post("/api/stories/:id/seen", (req, res) => {
     const story = store.db.stories.find((s) => s.id === req.params.id);
     if (!story) return void res.status(404).json({ error: "Story not found." });
-    if (!Array.isArray(story.views)) story.views = [];
+    markStoryViewedByUser(story, req.authUser);
     if (req.authUser) {
-      if (!story.views.some((v) => v.userId === req.authUser.id)) {
-        story.views.push({
-          userId: req.authUser.id,
-          userName: req.authUser.fullName,
-          userHandle: req.authUser.email,
-          at: new Date().toISOString()
-        });
-      }
-      if (!Array.isArray(req.authUser.seenStoryIds)) req.authUser.seenStoryIds = [];
-      if (!req.authUser.seenStoryIds.includes(story.id)) {
-        req.authUser.seenStoryIds.push(story.id);
-        store.save();
-        io.emit("user:updated", { user: sanitizeUser(req.authUser) });
-      }
       res.json({ ok: true, user: sanitizeUser(req.authUser) });
       return;
     }
@@ -3961,6 +4060,7 @@ async function startServer() {
     });
   });
   app.get("/api/admin/overview", requireAuth, requireAdmin, (req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
     const baseUrl = getMediaBaseUrl(req);
     res.json({
       storeSettings: store.db.storeSettings,
@@ -5025,7 +5125,7 @@ async function startServer() {
     };
     store.db.menuItems.push(item);
     recordAudit(req.authUser, "MENU_CREATED", item.name, `\u20B9${item.price} (${item.sku})`);
-    store.save();
+    store.save({ collections: ["menuItems", "auditLogs"] });
     const baseUrl = getMediaBaseUrl(req);
     io.emit("menu:updated", { menuItems: store.db.menuItems.map((m) => toClientMenuItem(m, baseUrl)) });
     res.status(201).json({ item: toClientMenuItem(item, baseUrl) });
@@ -5039,14 +5139,22 @@ async function startServer() {
     if (typeof body.description === "string") item.description = body.description.trim() || "Freshly prepared at Chuskify hub.";
     if (typeof body.sku === "string" && body.sku.trim()) item.sku = body.sku.trim().toUpperCase();
     if (typeof body.portionSize === "string") item.portionSize = body.portionSize.trim() || void 0;
-    if (body.price !== void 0 && Number.isFinite(Number(body.price)) && Number(body.price) > 0) {
-      item.price = Number(body.price);
+    if (body.price !== void 0) {
+      const parsedPrice = Number(body.price);
+      if (Number.isFinite(parsedPrice) && parsedPrice > 0) {
+        item.price = Math.round(parsedPrice * 100) / 100;
+      } else {
+        res.status(400).json({ error: "Selling price must be a positive number." });
+        return;
+      }
     }
     if (body.originalPrice !== void 0) {
       const orig = Number(body.originalPrice);
       item.originalPrice = body.originalPrice === "" || body.originalPrice === null || !Number.isFinite(orig) || orig <= 0
         ? void 0
-        : Math.max(item.price, orig);
+        : Math.max(item.price, Math.round(orig * 100) / 100);
+    } else if (item.originalPrice && item.originalPrice < item.price) {
+      item.originalPrice = void 0;
     }
     if (body.foodCost !== void 0 && Number.isFinite(Number(body.foodCost))) item.foodCost = Math.max(0, Number(body.foodCost));
     if (body.prepTimeMins !== void 0 && Number.isFinite(Number(body.prepTimeMins))) {
@@ -5071,17 +5179,18 @@ async function startServer() {
       item.slotTags = body.slotTags.map((s) => String(s).trim()).filter(Boolean);
     }
     recordAudit(req.authUser, "MENU_UPDATED", item.name, `Price \u20B9${item.price}, Avail=${item.isAvailable}`);
-    store.save();
+    store.save({ collections: ["menuItems", "auditLogs"] });
     const baseUrl = getMediaBaseUrl(req);
-    io.emit("menu:updated", { menuItems: store.db.menuItems.map((m) => toClientMenuItem(m, baseUrl)) });
-    res.json({ item: toClientMenuItem(item, baseUrl) });
+    const clientItems = store.db.menuItems.map((m) => toClientMenuItem(m, baseUrl));
+    io.emit("menu:updated", { menuItems: clientItems });
+    res.json({ item: toClientMenuItem(item, baseUrl), menuItems: clientItems });
   });
   app.delete("/api/admin/menu/:id", requireAuth, requireAdmin, (req, res) => {
     const existing = store.db.menuItems.find((m) => m.id === req.params.id);
     if (!existing) return void res.status(404).json({ error: "Menu item not found." });
     store.db.menuItems = store.db.menuItems.filter((m) => m.id !== req.params.id);
     recordAudit(req.authUser, "MENU_DELETED", existing.name, `Removed ${existing.sku}`);
-    store.save();
+    store.save({ collections: ["menuItems", "auditLogs"] });
     const baseUrl = getMediaBaseUrl(req);
     io.emit("menu:updated", { menuItems: store.db.menuItems.map((m) => toClientMenuItem(m, baseUrl)) });
     res.json({ ok: true, id: existing.id });
@@ -5092,9 +5201,14 @@ async function startServer() {
       res.status(400).json({ error: "Percentage change must be non-zero and within \xB150%." });
       return;
     }
-    for (const item of store.db.menuItems) item.price = Math.max(10, Math.round(item.price * (1 + pct / 100)));
+    for (const item of store.db.menuItems) {
+      item.price = Math.max(1, Math.round(item.price * (1 + pct / 100)));
+      if (item.originalPrice && item.originalPrice < item.price) {
+        item.originalPrice = item.price;
+      }
+    }
     recordAudit(req.authUser, "MENU_BULK_PRICE", "All Items", `${pct > 0 ? "+" : ""}${pct}% adjustment`);
-    store.save();
+    store.save({ collections: ["menuItems", "auditLogs"] });
     const baseUrl = getMediaBaseUrl(req);
     const clientItems = store.db.menuItems.map((m) => toClientMenuItem(m, baseUrl));
     io.emit("menu:updated", { menuItems: clientItems });
@@ -6006,10 +6120,8 @@ async function startServer() {
     const lines = [
       "User-agent: *",
       "Allow: /",
-      "Allow: /menu",
       "Allow: /community",
       "Allow: /indore/",
-      "Allow: /orders",
       "Allow: /terms",
       "Allow: /refund-policy",
       "Allow: /registrations",
@@ -6033,14 +6145,12 @@ async function startServer() {
     const today = new Date().toISOString().slice(0, 10);
     const urls = [
       { loc: `${baseUrl}/`, changefreq: "daily", priority: "1.0" },
-      { loc: `${baseUrl}/menu`, changefreq: "daily", priority: "0.95" },
       { loc: `${baseUrl}/community`, changefreq: "daily", priority: "0.9" },
       { loc: `${baseUrl}/indore/vijay-nagar`, changefreq: "weekly", priority: "0.85" },
       { loc: `${baseUrl}/indore/bhawarkuan`, changefreq: "weekly", priority: "0.85" },
       { loc: `${baseUrl}/indore/sarafa`, changefreq: "weekly", priority: "0.85" },
       { loc: `${baseUrl}/influencer-partnership`, changefreq: "weekly", priority: "0.85" },
       { loc: `${baseUrl}/ipp/apply`, changefreq: "monthly", priority: "0.7" },
-      { loc: `${baseUrl}/orders`, changefreq: "weekly", priority: "0.6" },
       { loc: `${baseUrl}/terms`, changefreq: "monthly", priority: "0.6" },
       { loc: `${baseUrl}/refund-policy`, changefreq: "monthly", priority: "0.55" },
       { loc: `${baseUrl}/registrations`, changefreq: "monthly", priority: "0.55" },
@@ -6105,18 +6215,20 @@ ${urls.map(
       res.sendFile(path.join(distDir, "index.html"));
     });
   }
-  app.use((err, _req, res, _next) => {
+  app.use((err, req, res, _next) => {
+    const reqId = req?.requestId || "unknown";
     if (err && (err.type === "entity.too.large" || err.status === 413)) {
-      res.status(413).json({ error: "Payload too large. Please upload an audio file under 10 MB." });
+      res.status(413).json({ error: "Payload too large. Please upload an audio file under 10 MB.", requestId: reqId });
       return;
     }
     if (err && err instanceof SyntaxError && "body" in err) {
-      res.status(400).json({ error: "Invalid JSON request body." });
+      res.status(400).json({ error: "Invalid JSON request body.", requestId: reqId });
       return;
     }
-    console.error("[API Error]", err instanceof Error ? err.stack || err.message : err);
+    const safeMsg = redactSensitiveData(err instanceof Error ? err.message : String(err));
+    console.error(`[API Error][${reqId}]`, process.env.NODE_ENV === "production" ? safeMsg : redactSensitiveData(err?.stack || safeMsg));
     if (!res.headersSent) {
-      res.status(500).json({ error: "Internal server error." });
+      res.status(500).json({ error: "Internal server error.", requestId: reqId });
     }
   });
   server.listen(PORT, "0.0.0.0", () => {
