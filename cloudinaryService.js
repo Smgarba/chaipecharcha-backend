@@ -125,6 +125,22 @@ function sanitizePublicId(publicId) {
   return cleaned || undefined;
 }
 
+function hasValidImageMagicBytes(buf, declaredMime = "") {
+  if (!Buffer.isBuffer(buf) || buf.length < 12) return false;
+  const mime = String(declaredMime || "").toLowerCase();
+  const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  const isJpeg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  const isGif = buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38;
+  const isWebp =
+    buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buf.subarray(8, 12).toString("ascii") === "WEBP";
+  if (mime === "png") return isPng;
+  if (mime === "jpeg" || mime === "jpg") return isJpeg;
+  if (mime === "gif") return isGif;
+  if (mime === "webp") return isWebp;
+  return isPng || isJpeg || isGif || isWebp;
+}
+
 /**
  * Signed server-side upload to Cloudinary REST API (no extra SDK dependency, works on Render Free & Paid).
  */
@@ -139,17 +155,31 @@ export async function uploadImageToCloudinary(fileDataUrlOrUrl, opts = {}) {
   }
 
   const raw = String(fileDataUrlOrUrl || "").trim();
-  const isDataUrl = DATA_IMAGE_REGEX.test(raw);
+  const dataMatch = raw.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i);
+  const isDataUrl = Boolean(dataMatch);
   const isHttpsUrl = /^https?:\/\//i.test(raw);
   if (!isDataUrl && !isHttpsUrl) {
     const err = new Error("Only valid base64 PNG/JPEG/WEBP/GIF images or http/https image URLs can be uploaded.");
     err.code = "INVALID_IMAGE";
     throw err;
   }
-  if (isDataUrl && raw.length > MAX_BASE64_BYTES) {
-    const err = new Error("Image file is too large (max ~4.5 MB).");
-    err.code = "IMAGE_TOO_LARGE";
+  if (isHttpsUrl && !isSafeRemoteAssetUrl(raw)) {
+    const err = new Error("Remote image URL blocked by security policy.");
+    err.code = "UNSAFE_IMAGE_URL";
     throw err;
+  }
+  if (isDataUrl) {
+    if (raw.length > MAX_BASE64_BYTES) {
+      const err = new Error("Image file is too large (max ~4.5 MB).");
+      err.code = "IMAGE_TOO_LARGE";
+      throw err;
+    }
+    const headerSlice = Buffer.from(dataMatch[2].replace(/\s+/g, "").slice(0, 32), "base64");
+    if (!hasValidImageMagicBytes(headerSlice, dataMatch[1])) {
+      const err = new Error("Uploaded file content does not match a valid PNG, JPEG, WEBP, or GIF image signature.");
+      err.code = "INVALID_IMAGE_SIGNATURE";
+      throw err;
+    }
   }
 
   const timestamp = Math.floor(Date.now() / 1000);
