@@ -2219,21 +2219,93 @@ function stripMongoMeta(docs) {
     return rest;
   });
 }
-async function syncCollection(model, items, keyField = "id") {
-  const keys = items.map((item) => String(item[keyField]));
-  if (keys.length === 0) {
-    await model.deleteMany({});
-    return;
+function hashSyncValue(value) {
+  return crypto
+    .createHash("sha1")
+    .update(JSON.stringify(value === void 0 ? null : value))
+    .digest("hex");
+}
+function buildDocHashMap(items, keyField = "id") {
+  const map = new Map();
+  if (!Array.isArray(items)) return map;
+  for (const item of items) {
+    if (!item || item[keyField] === void 0 || item[keyField] === null) continue;
+    const docKey = String(item[keyField]);
+    map.set(docKey, hashSyncValue(item));
   }
-  await model.deleteMany({ [keyField]: { $nin: keys } });
-  const ops = items.map((item) => ({
-    replaceOne: {
-      filter: { [keyField]: String(item[keyField]) },
-      replacement: item,
-      upsert: true
+  return map;
+}
+function getCollectionModel(key) {
+  const spec = COLLECTION_SYNC_SPECS[key];
+  return spec ? { model: spec[0], keyField: spec[1] || "id" } : null;
+}
+async function syncCollection(model, items, keyField = "id", prevDocMap = null, options = {}) {
+  const safeItems = Array.isArray(items) ? items : [];
+  const nextDocMap = buildDocHashMap(safeItems, keyField);
+
+  // Full destructive replace is ONLY allowed during explicit initial seed of an empty database.
+  if (options.fullReplace) {
+    const keys = [...nextDocMap.keys()];
+    if (keys.length === 0) {
+      await model.deleteMany({});
+      return { written: 0, deleted: 0, docMap: nextDocMap, changed: true };
     }
-  }));
-  await model.bulkWrite(ops, { ordered: false });
+    const delRes = await model.deleteMany({ [keyField]: { $nin: keys } });
+    const ops = safeItems.map((item) => ({
+      replaceOne: {
+        filter: { [keyField]: String(item[keyField]) },
+        replacement: item,
+        upsert: true
+      }
+    }));
+    if (ops.length > 0) {
+      await model.bulkWrite(ops, { ordered: false });
+    }
+    return { written: ops.length, deleted: delRes?.deletedCount || 0, docMap: nextDocMap, changed: true };
+  }
+
+  // Delta mode (default):
+  // 1) Delete ONLY documents that THIS process previously synced AND intentionally removed.
+  //    Never blindly delete documents inserted concurrently by another instance!
+  const removedKeys = [];
+  if (prevDocMap instanceof Map) {
+    for (const oldKey of prevDocMap.keys()) {
+      if (!nextDocMap.has(oldKey)) {
+        removedKeys.push(oldKey);
+      }
+    }
+  }
+
+  // 2) Replace/upsert ONLY documents that are new or whose content hash changed.
+  const ops = [];
+  for (const item of safeItems) {
+    if (!item || item[keyField] === void 0 || item[keyField] === null) continue;
+    const docKey = String(item[keyField]);
+    const docHash = nextDocMap.get(docKey);
+    if (!(prevDocMap instanceof Map) || prevDocMap.get(docKey) !== docHash) {
+      ops.push({
+        replaceOne: {
+          filter: { [keyField]: docKey },
+          replacement: item,
+          upsert: true
+        }
+      });
+    }
+  }
+
+  if (removedKeys.length === 0 && ops.length === 0) {
+    return { written: 0, deleted: 0, docMap: nextDocMap, changed: false };
+  }
+
+  let deleted = 0;
+  if (removedKeys.length > 0) {
+    const delRes = await model.deleteMany({ [keyField]: { $in: removedKeys } });
+    deleted = delRes?.deletedCount || 0;
+  }
+  if (ops.length > 0) {
+    await model.bulkWrite(ops, { ordered: false });
+  }
+  return { written: ops.length, deleted, docMap: nextDocMap, changed: true };
 }
 const COLLECTION_SYNC_SPECS = {
   users: [UserModel],
@@ -2277,50 +2349,118 @@ const COLLECTION_SYNC_SPECS = {
   visitorEvents: [VisitorEventModel]
 };
 const SYSTEM_CONFIG_KEYS = new Set(["storeSettings", "festivalTheme", "integrations", "chaiClubCampaign", "ippSettings"]);
+const SYNC_META_KEY = "sync_meta";
+const SYNC_INSTANCE_ID = `proc_${process.pid}_${crypto.randomBytes(3).toString("hex")}`;
+
+async function readSyncMetaVersions() {
+  if (!isMongoConnected()) return null;
+  const doc = await SystemConfigModel.findOne({ key: SYNC_META_KEY }).lean();
+  if (!doc || !doc.versions || typeof doc.versions !== "object") {
+    return {};
+  }
+  return doc.versions;
+}
+async function bumpSyncMetaVersions(changedKeys) {
+  if (!isMongoConnected() || !Array.isArray(changedKeys) || changedKeys.length === 0) return null;
+  const incDoc = {};
+  for (const key of changedKeys) {
+    incDoc[`versions.${key}`] = 1;
+  }
+  const updated = await SystemConfigModel.findOneAndUpdate(
+    { key: SYNC_META_KEY },
+    {
+      $inc: incDoc,
+      $set: {
+        key: SYNC_META_KEY,
+        lastWriter: SYNC_INSTANCE_ID,
+        updatedAt: new Date().toISOString()
+      }
+    },
+    { upsert: true, new: true, lean: true }
+  );
+  return updated?.versions || null;
+}
+
 async function writeFullStateToMongo(state, options = {}) {
   if (!isMongoConnected()) {
-    return { ok: false, skipped: true, failedCollections: [], error: "MongoDB disconnected" };
+    return { ok: false, skipped: true, failedCollections: [], changedKeys: [], updatedDocMaps: {}, updatedConfigHashes: {}, updatedCollectionHashes: {}, error: "MongoDB disconnected" };
   }
   const targetCollections = Array.isArray(options.collections) && options.collections.length > 0
     ? new Set(options.collections)
     : null;
   const syncMusic = targetCollections ? targetCollections.has("musicLibrary") : options.syncMusic !== false;
+  const fullReplace = Boolean(options.fullReplace);
+  const prevDocMaps = options.prevDocMaps instanceof Map ? options.prevDocMaps : null;
+  const prevConfigHashes = options.prevConfigHashes instanceof Map ? options.prevConfigHashes : null;
   const namedTasks = [];
-  const shouldSyncConfig = !targetCollections || [...SYSTEM_CONFIG_KEYS].some((k) => targetCollections.has(k));
-  if (shouldSyncConfig && state.storeSettings && state.festivalTheme && state.integrations) {
-    const configSet = {
-      key: "singleton",
-      storeSettings: state.storeSettings,
-      festivalTheme: state.festivalTheme,
-      integrations: state.integrations
-    };
-    if (state.chaiClubCampaign) {
-      configSet.chaiClubCampaign = state.chaiClubCampaign;
+  const updatedDocMaps = {};
+  const updatedCollectionHashes = {};
+  const updatedConfigHashes = {};
+  const changedKeys = [];
+
+  // Only write the specific config sub-keys present in targetCollections whose hash changed
+  // (never overwrite sibling config keys or unchanged configs!).
+  const configKeysToWrite = [];
+  for (const key of SYSTEM_CONFIG_KEYS) {
+    if (targetCollections && !targetCollections.has(key)) continue;
+    if (state[key] === void 0) continue;
+    const nextHash = hashSyncValue(state[key]);
+    if (fullReplace || !prevConfigHashes || prevConfigHashes.get(key) !== nextHash) {
+      configKeysToWrite.push({ key, hash: nextHash });
     }
-    if (state.ippSettings) {
-      configSet.ippSettings = state.ippSettings;
+  }
+  if (configKeysToWrite.length > 0) {
+    const configSet = {};
+    const logicalKeys = [];
+    for (const entry of configKeysToWrite) {
+      configSet[entry.key] = state[entry.key];
+      logicalKeys.push(entry.key);
     }
     namedTasks.push({
       name: "systemConfig",
-      run: () =>
-        SystemConfigModel.updateOne(
+      logicalKeys,
+      run: async () => {
+        await SystemConfigModel.updateOne(
           { key: "singleton" },
           { $set: configSet },
           { upsert: true }
-        )
+        );
+        for (const entry of configKeysToWrite) {
+          updatedConfigHashes[entry.key] = entry.hash;
+          changedKeys.push(entry.key);
+        }
+      }
     });
   }
+
   for (const [key, spec] of Object.entries(COLLECTION_SYNC_SPECS)) {
     if (key === "musicLibrary" && !syncMusic) continue;
     if (targetCollections && !targetCollections.has(key)) continue;
     if (!Array.isArray(state[key])) continue;
+    const prevDocMap = prevDocMaps ? prevDocMaps.get(key) || null : null;
     namedTasks.push({
       name: key,
-      run: () => syncCollection(spec[0], state[key], spec[1] || "id")
+      logicalKeys: [key],
+      run: async () => {
+        const res = await syncCollection(spec[0], state[key], spec[1] || "id", prevDocMap, { fullReplace });
+        updatedDocMaps[key] = res.docMap;
+        updatedCollectionHashes[key] = hashSyncValue(state[key]);
+        if (res.changed) {
+          changedKeys.push(key);
+        }
+      }
     });
   }
+
   if (namedTasks.length === 0) {
-    return { ok: true, failedCollections: [] };
+    return {
+      ok: true,
+      failedCollections: [],
+      changedKeys: [],
+      updatedDocMaps: {},
+      updatedConfigHashes: {},
+      updatedCollectionHashes: {}
+    };
   }
 
   const runBatch = async (batch) => {
@@ -2342,16 +2482,42 @@ async function writeFullStateToMongo(state, options = {}) {
     // Retry failed collections once to recover from transient Atlas network blips
     failed = await runBatch(failed.map((f) => f.task));
   }
+  const uniqueChangedKeys = [...new Set(changedKeys)];
+  let metaVersions = null;
+  if (uniqueChangedKeys.length > 0 && isMongoConnected()) {
+    try {
+      metaVersions = await bumpSyncMetaVersions(uniqueChangedKeys);
+    } catch (err) {
+      console.warn("[MERN SYNC] Could not bump sync_meta version:", err instanceof Error ? err.message : err);
+    }
+  }
   if (failed.length > 0) {
+    const failedNames = failed.map((f) => f.task.name);
+    const failedLogicalKeys = [...new Set(failed.flatMap((f) => f.task.logicalKeys || [f.task.name]))];
     const summary = failed.map((f) => `${f.task.name}: ${f.reason}`).join(" | ");
     console.warn(`[MERN DB] Collection sync failed -> ${summary}`);
     return {
       ok: false,
-      failedCollections: failed.map((f) => f.task.name),
+      failedCollections: failedNames,
+      failedLogicalKeys,
+      changedKeys: uniqueChangedKeys,
+      updatedDocMaps,
+      updatedConfigHashes,
+      updatedCollectionHashes,
+      metaVersions,
       error: summary
     };
   }
-  return { ok: true, failedCollections: [] };
+  return {
+    ok: true,
+    failedCollections: [],
+    failedLogicalKeys: [],
+    changedKeys: uniqueChangedKeys,
+    updatedDocMaps,
+    updatedConfigHashes,
+    updatedCollectionHashes,
+    metaVersions
+  };
 }
 async function readFullStateFromMongo() {
   if (!isMongoConnected()) return null;
@@ -2498,48 +2664,226 @@ class StoreManager {
   persistTimer = null;
   persistDirty = false;
   mongoDirty = false;
+  dirtyCollections = new Set();
+  activeWriteKeys = new Map();
+  lastSyncedCollectionHashes = new Map();
+  lastSyncedDocHashes = new Map();
+  lastSyncedConfigHashes = new Map();
+  localSyncVersions = {};
   hydrationDone = false;
+  hydratedFromMongo = false;
   lastSyncError = null;
+  lastRemotePullAt = null;
+  remotePullTimer = null;
+  remotePullInFlight = false;
+  remoteUpdateHandlers = new Set();
+  readyPromise = null;
+  resolveReady = null;
   constructor() {
     this.db = this.load();
-    onMongoReconnect(() => {
-      if (this.hydrationDone && this.mongoDirty) {
-        console.log("[MERN DB] Reconnected — resyncing dirty state to MongoDB...");
-        this.save({ syncMusic: true });
-      }
+    this.captureBaseline(this.db);
+    this.readyPromise = new Promise((resolve) => {
+      this.resolveReady = resolve;
     });
+    onMongoReconnect(() => {
+      if (!this.hydrationDone) return;
+      void (async () => {
+        // Always pull newer remote versions FIRST before flushing only locally-dirty collections.
+        await this.pullRemoteChanges();
+        if (this.dirtyCollections.size > 0) {
+          const pendingKeys = [...this.dirtyCollections];
+          console.log(`[MERN SYNC] Reconnected — resyncing dirty keys only: ${pendingKeys.join(", ")}`);
+          await this.enqueueMongoWrite({ collections: pendingKeys });
+        }
+      })();
+    });
+  }
+  onRemoteUpdate(handler) {
+    if (typeof handler === "function") {
+      this.remoteUpdateHandlers.add(handler);
+    }
+  }
+  waitForHydration(timeoutMs = 8000) {
+    if (this.hydrationDone || !this.readyPromise) return Promise.resolve(this.hydrationDone);
+    return Promise.race([
+      this.readyPromise,
+      new Promise((resolve) => {
+        const t = setTimeout(() => resolve(this.hydrationDone), timeoutMs);
+        if (typeof t.unref === "function") t.unref();
+      })
+    ]);
+  }
+  getSyncDiagnostics() {
+    return {
+      instanceId: SYNC_INSTANCE_ID,
+      hydratedFromMongo: this.hydratedFromMongo,
+      hydrationDone: this.hydrationDone,
+      dirtyCollections: [...this.dirtyCollections],
+      lastSyncError: this.lastSyncError,
+      lastRemotePullAt: this.lastRemotePullAt
+    };
+  }
+  captureBaseline(state) {
+    if (!state || typeof state !== "object") return;
+    for (const key of SYSTEM_CONFIG_KEYS) {
+      if (state[key] !== void 0) {
+        this.lastSyncedConfigHashes.set(key, hashSyncValue(state[key]));
+      }
+    }
+    for (const [key, spec] of Object.entries(COLLECTION_SYNC_SPECS)) {
+      const arr = Array.isArray(state[key]) ? state[key] : [];
+      this.lastSyncedCollectionHashes.set(key, hashSyncValue(arr));
+      this.lastSyncedDocHashes.set(key, buildDocHashMap(arr, spec[1] || "id"));
+    }
+  }
+  detectChangedKeys(state, includeMusic = true) {
+    const changed = [];
+    for (const key of SYSTEM_CONFIG_KEYS) {
+      if (state[key] === void 0) continue;
+      if (this.lastSyncedConfigHashes.get(key) !== hashSyncValue(state[key])) {
+        changed.push(key);
+      }
+    }
+    for (const key of Object.keys(COLLECTION_SYNC_SPECS)) {
+      if (key === "musicLibrary" && !includeMusic) continue;
+      if (!Array.isArray(state[key])) continue;
+      if (this.lastSyncedCollectionHashes.get(key) !== hashSyncValue(state[key])) {
+        changed.push(key);
+      }
+    }
+    return changed;
+  }
+  applyRemotePullResults(pulledKeys, configDoc, fetchedCollections) {
+    const updatedKeys = [];
+    for (const key of pulledKeys) {
+      if (this.dirtyCollections.has(key) || this.activeWriteKeys.has(key)) continue;
+      if (SYSTEM_CONFIG_KEYS.has(key)) {
+        if (configDoc && configDoc[key] !== void 0) {
+          this.db[key] = JSON.parse(JSON.stringify(configDoc[key]));
+          this.lastSyncedConfigHashes.set(key, hashSyncValue(this.db[key]));
+          updatedKeys.push(key);
+        }
+      } else if (fetchedCollections[key]) {
+        const spec = COLLECTION_SYNC_SPECS[key];
+        const cleanDocs = stripMongoMeta(fetchedCollections[key]);
+        this.db[key] = cleanDocs;
+        this.lastSyncedCollectionHashes.set(key, hashSyncValue(cleanDocs));
+        this.lastSyncedDocHashes.set(key, buildDocHashMap(cleanDocs, spec[1] || "id"));
+        updatedKeys.push(key);
+      }
+    }
+    return updatedKeys;
+  }
+  startRemoteSyncLoop() {
+    if (this.remotePullTimer) return;
+    this.remotePullTimer = setInterval(() => {
+      if (!this.hydrationDone || !this.hydratedFromMongo || !isMongoConnected()) return;
+      void this.pullRemoteChanges();
+    }, 10000);
+    if (typeof this.remotePullTimer.unref === "function") this.remotePullTimer.unref();
+  }
+  async pullRemoteChanges() {
+    if (this.remotePullInFlight || !this.hydratedFromMongo || !isMongoConnected()) return [];
+    this.remotePullInFlight = true;
+    try {
+      const remoteVersions = await readSyncMetaVersions();
+      if (!remoteVersions) return [];
+      const staleKeys = [];
+      for (const [key, verRaw] of Object.entries(remoteVersions)) {
+        const remoteVer = Number(verRaw || 0);
+        const localVer = Number(this.localSyncVersions[key] || 0);
+        if (remoteVer > localVer) {
+          if (!SYSTEM_CONFIG_KEYS.has(key) && !COLLECTION_SYNC_SPECS[key]) continue;
+          if (this.dirtyCollections.has(key) || this.activeWriteKeys.has(key)) continue;
+          staleKeys.push(key);
+        }
+      }
+      this.lastRemotePullAt = new Date().toISOString();
+      if (staleKeys.length === 0) return [];
+
+      const needConfig = staleKeys.some((k) => SYSTEM_CONFIG_KEYS.has(k));
+      const colKeys = staleKeys.filter((k) => Boolean(COLLECTION_SYNC_SPECS[k]));
+      const fetchedCollections = {};
+      const [configDoc] = await Promise.all([
+        needConfig ? SystemConfigModel.findOne({ key: "singleton" }).lean() : Promise.resolve(null),
+        ...colKeys.map(async (key) => {
+          const info = getCollectionModel(key);
+          if (!info) return;
+          fetchedCollections[key] = await info.model.find().lean();
+        })
+      ]);
+
+      const updatedKeys = this.applyRemotePullResults(staleKeys, configDoc, fetchedCollections);
+      for (const key of updatedKeys) {
+        this.localSyncVersions[key] = Number(remoteVersions[key] || 0);
+      }
+      if (updatedKeys.length > 0) {
+        this.schedulePersist();
+        console.log(`[MERN SYNC] Pulled newer MongoDB updates: ${updatedKeys.join(", ")}`);
+        for (const fn of this.remoteUpdateHandlers) {
+          try {
+            fn(updatedKeys);
+          } catch {
+            // ignore listener error
+          }
+        }
+      }
+      return updatedKeys;
+    } catch (err) {
+      console.warn("[MERN SYNC] Remote pull warning:", err instanceof Error ? err.message : err);
+      return [];
+    } finally {
+      this.remotePullInFlight = false;
+    }
   }
   async initDatabase() {
     const connected = await connectMongo();
     if (!connected) {
       this.hydrationDone = true;
+      this.hydratedFromMongo = false;
+      if (this.resolveReady) this.resolveReady(false);
       return "json";
     }
     try {
       const existingMongoState = await readFullStateFromMongo();
-      if (existingMongoState && !this.mongoDirty) {
+      if (existingMongoState) {
+        // CRITICAL: ALWAYS hydrate from existing MongoDB on boot.
+        // Never overwrite a live MongoDB database with ephemeral container db.json / seed data!
         this.db = existingMongoState;
+        this.hydratedFromMongo = true;
+        this.dirtyCollections.clear();
+        this.mongoDirty = false;
+        this.lastSyncError = null;
+        this.captureBaseline(this.db);
+        const versions = await readSyncMetaVersions().catch(() => null);
+        this.localSyncVersions = versions && typeof versions === "object" ? { ...versions } : {};
         this.persist(this.db);
+        this.startRemoteSyncLoop();
         console.log("[MERN DB] Hydrated database state from MongoDB collections.");
       } else {
-        const res = await writeFullStateToMongo(this.db, { syncMusic: true });
+        const res = await writeFullStateToMongo(this.db, { syncMusic: true, fullReplace: true });
         if (res.ok) {
+          this.hydratedFromMongo = true;
+          this.dirtyCollections.clear();
           this.mongoDirty = false;
           this.lastSyncError = null;
-          console.log(
-            existingMongoState
-              ? "[MERN DB] Preserved newer in-memory updates and synced to MongoDB."
-              : "[MERN DB] Seeded initial records into MongoDB collections."
-          );
+          this.captureBaseline(this.db);
+          if (res.metaVersions) {
+            this.localSyncVersions = { ...res.metaVersions };
+          }
+          this.startRemoteSyncLoop();
+          console.log("[MERN DB] Seeded initial records into empty MongoDB collections.");
         } else {
           this.mongoDirty = true;
           this.lastSyncError = res.error || "Initial MongoDB sync failed";
         }
       }
       this.hydrationDone = true;
+      if (this.resolveReady) this.resolveReady(true);
       return "mongodb";
     } catch (err) {
       this.hydrationDone = true;
+      if (this.resolveReady) this.resolveReady(false);
       console.warn("[MERN DB] MongoDB hydration warning:", err instanceof Error ? err.message : err);
       return "json";
     }
@@ -2585,71 +2929,127 @@ class StoreManager {
       this.persistDirty = false;
       this.persist(this.db);
     }
-    if (this.mongoDirty && isMongoConnected()) {
-      await this.saveNow({ syncMusic: true });
+    if (this.dirtyCollections.size > 0 && isMongoConnected()) {
+      await this.saveNow({ collections: [...this.dirtyCollections] });
     }
     await Promise.allSettled([this.persistQueue, this.mongoSyncQueue]);
   }
   buildMongoSnapshot(options = {}) {
-    const targetCollections = Array.isArray(options.collections) && options.collections.length > 0
-      ? options.collections
+    const explicitCollections = Array.isArray(options.collections) && options.collections.length > 0
+      ? [...new Set(options.collections)]
       : null;
-    const syncMusic = targetCollections ? targetCollections.includes("musicLibrary") : Boolean(options.syncMusic);
+    const includeMusic = explicitCollections
+      ? explicitCollections.includes("musicLibrary")
+      : Boolean(options.syncMusic);
+
+    // CRITICAL FIX:
+    // When store.save() is called without explicit collections (legacy call sites),
+    // NEVER clone & overwrite all 39 collections from RAM.
+    // Diff against lastSynced*Hashes so ONLY collections/config keys actually modified locally are written!
+    const targetCollections = explicitCollections
+      ? explicitCollections.filter((k) => SYSTEM_CONFIG_KEYS.has(k) || Boolean(COLLECTION_SYNC_SPECS[k]))
+      : [...new Set([...this.detectChangedKeys(this.db, includeMusic), ...this.dirtyCollections])]
+          .filter((k) => k !== "musicLibrary" || includeMusic || this.dirtyCollections.has("musicLibrary"));
+
     const snapshot = {};
-    if (targetCollections) {
-      for (const key of targetCollections) {
-        if (this.db[key] !== void 0) {
-          snapshot[key] = JSON.parse(JSON.stringify(this.db[key]));
-        }
-      }
-      if (targetCollections.some((k) => SYSTEM_CONFIG_KEYS.has(k))) {
-        snapshot.storeSettings = JSON.parse(JSON.stringify(this.db.storeSettings));
-        snapshot.festivalTheme = JSON.parse(JSON.stringify(this.db.festivalTheme));
-        snapshot.integrations = JSON.parse(JSON.stringify(this.db.integrations));
-        if (this.db.chaiClubCampaign) {
-          snapshot.chaiClubCampaign = JSON.parse(JSON.stringify(this.db.chaiClubCampaign));
-        }
-        if (this.db.ippSettings) {
-          snapshot.ippSettings = JSON.parse(JSON.stringify(this.db.ippSettings));
-        }
-      }
-    } else {
-      const { musicLibrary, ...rest } = this.db;
-      Object.assign(snapshot, JSON.parse(JSON.stringify(rest)));
-      if (syncMusic) {
-        snapshot.musicLibrary = JSON.parse(JSON.stringify(musicLibrary || []));
+    for (const key of targetCollections) {
+      if (this.db[key] !== void 0) {
+        snapshot[key] = JSON.parse(JSON.stringify(this.db[key]));
       }
     }
-    return { snapshot, targetCollections, syncMusic };
+    return {
+      snapshot,
+      targetCollections,
+      syncMusic: targetCollections.includes("musicLibrary")
+    };
   }
   enqueueMongoWrite(options = {}) {
-    if (!isMongoConnected()) {
-      this.mongoDirty = true;
+    if (options.diskOnly) {
+      return Promise.resolve({ ok: true, skipped: true, mode: "disk-only", failedCollections: [] });
+    }
+    // Capture which keys changed right now BEFORE any async wait.
+    const { snapshot, targetCollections, syncMusic } = this.buildMongoSnapshot(options);
+    if (targetCollections.length === 0) {
+      return Promise.resolve({ ok: true, skipped: true, mode: "no-changes", failedCollections: [] });
+    }
+    if (!isMongoConnected() || !this.hydrationDone) {
+      for (const k of targetCollections) {
+        this.dirtyCollections.add(k);
+      }
+      this.mongoDirty = this.dirtyCollections.size > 0;
       return Promise.resolve({ ok: true, skipped: true, mode: "json-pending-sync", failedCollections: [] });
     }
-    const { snapshot, targetCollections, syncMusic } = this.buildMongoSnapshot(options);
+
+    for (const k of targetCollections) {
+      this.activeWriteKeys.set(k, (this.activeWriteKeys.get(k) || 0) + 1);
+    }
+
+    const releaseActiveKeys = () => {
+      for (const k of targetCollections) {
+        const next = (this.activeWriteKeys.get(k) || 0) - 1;
+        if (next <= 0) this.activeWriteKeys.delete(k);
+        else this.activeWriteKeys.set(k, next);
+      }
+    };
+
     const writePromise = this.mongoSyncQueue
       .catch(() => {})
       .then(async () => {
-        const result = await writeFullStateToMongo(snapshot, { syncMusic, collections: targetCollections });
-        if (result.ok) {
-          // Only clear dirty flag after a full (non-targeted) sync succeeds
-          if (!targetCollections) {
-            this.mongoDirty = false;
-            this.lastSyncError = null;
+        try {
+          const result = await writeFullStateToMongo(snapshot, {
+            syncMusic,
+            collections: targetCollections,
+            prevDocMaps: this.lastSyncedDocHashes,
+            prevConfigHashes: this.lastSyncedConfigHashes,
+            fullReplace: Boolean(options.fullReplace)
+          });
+
+          // Update baseline hashes for every collection/config key that succeeded!
+          for (const [key, docMap] of Object.entries(result.updatedDocMaps || {})) {
+            this.lastSyncedDocHashes.set(key, docMap);
           }
-          return { ...result, mode: "mongodb" };
+          for (const [key, hash] of Object.entries(result.updatedCollectionHashes || {})) {
+            this.lastSyncedCollectionHashes.set(key, hash);
+            this.dirtyCollections.delete(key);
+          }
+          for (const [key, hash] of Object.entries(result.updatedConfigHashes || {})) {
+            this.lastSyncedConfigHashes.set(key, hash);
+            this.dirtyCollections.delete(key);
+          }
+          if (result.metaVersions && typeof result.metaVersions === "object") {
+            for (const key of result.changedKeys || []) {
+              const v = Number(result.metaVersions[key] || 0);
+              if (v > Number(this.localSyncVersions[key] || 0)) {
+                this.localSyncVersions[key] = v;
+              }
+            }
+          }
+
+          if (result.ok) {
+            this.mongoDirty = this.dirtyCollections.size > 0;
+            if (!this.mongoDirty) this.lastSyncError = null;
+            return { ...result, mode: "mongodb" };
+          }
+          for (const k of result.failedLogicalKeys || targetCollections) {
+            this.dirtyCollections.add(k);
+          }
+          this.mongoDirty = this.dirtyCollections.size > 0;
+          this.lastSyncError = result.error || "MongoDB sync failed";
+          return { ...result, mode: "mongodb-error" };
+        } finally {
+          releaseActiveKeys();
         }
-        this.mongoDirty = true;
-        this.lastSyncError = result.error || "MongoDB sync failed";
-        return { ...result, mode: "mongodb-error" };
       })
       .catch((err) => {
         const msg = err instanceof Error ? err.message : String(err);
-        this.mongoDirty = true;
+        for (const k of targetCollections) {
+          this.dirtyCollections.add(k);
+        }
+        releaseActiveKeys();
+        this.mongoDirty = this.dirtyCollections.size > 0;
         this.lastSyncError = msg;
         console.warn("[MERN DB] Sync write error:", msg);
-        return { ok: false, mode: "mongodb-error", failedCollections: targetCollections || ["all"], error: msg };
+        return { ok: false, mode: "mongodb-error", failedCollections: targetCollections, error: msg };
       });
     this.mongoSyncQueue = writePromise;
     return writePromise;
