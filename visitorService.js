@@ -475,7 +475,7 @@ function registerVisitorRoutes(app, io, { requireAuth, requireAdmin }) {
       if (store.db.visitorEvents.length > 1500) {
         store.db.visitorEvents = store.db.visitorEvents.slice(0, 1500);
       }
-      store.save();
+      store.save({ collections: ["visitorEvents"] });
 
       if (io) {
         const activeCutoff = Date.now() - 5 * 60 * 1000;
@@ -703,7 +703,7 @@ function registerVisitorRoutes(app, io, { requireAuth, requireAdmin }) {
         createdAt: new Date().toISOString()
       };
       store.db.trafficLinks.unshift(link);
-      store.save();
+      store.save({ diskOnly: true });
       res.status(201).json({ link });
     } catch (err) {
       console.error("[Analytics] create link error:", err);
@@ -719,7 +719,7 @@ function registerVisitorRoutes(app, io, { requireAuth, requireAdmin }) {
     if (store.db.trafficLinks.length === before) {
       return void res.status(404).json({ error: "Tracking link not found." });
     }
-    store.save();
+    store.save({ diskOnly: true });
     res.json({ ok: true });
   });
 
