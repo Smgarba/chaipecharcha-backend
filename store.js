@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { connectMongo, isMongoConnected } from "./config/db.js";
+import { connectMongo, isMongoConnected, onMongoReconnect } from "./config/db.js";
 import {
   ActivityLogModel,
   AgreementModel,
@@ -2227,9 +2227,9 @@ async function syncCollection(model, items, keyField = "id") {
   }
   await model.deleteMany({ [keyField]: { $nin: keys } });
   const ops = items.map((item) => ({
-    updateOne: {
+    replaceOne: {
       filter: { [keyField]: String(item[keyField]) },
-      update: { $set: item },
+      replacement: item,
       upsert: true
     }
   }));
@@ -2278,12 +2278,14 @@ const COLLECTION_SYNC_SPECS = {
 };
 const SYSTEM_CONFIG_KEYS = new Set(["storeSettings", "festivalTheme", "integrations", "chaiClubCampaign", "ippSettings"]);
 async function writeFullStateToMongo(state, options = {}) {
-  if (!isMongoConnected()) return;
+  if (!isMongoConnected()) {
+    return { ok: false, skipped: true, failedCollections: [], error: "MongoDB disconnected" };
+  }
   const targetCollections = Array.isArray(options.collections) && options.collections.length > 0
     ? new Set(options.collections)
     : null;
   const syncMusic = targetCollections ? targetCollections.has("musicLibrary") : options.syncMusic !== false;
-  const tasks = [];
+  const namedTasks = [];
   const shouldSyncConfig = !targetCollections || [...SYSTEM_CONFIG_KEYS].some((k) => targetCollections.has(k));
   if (shouldSyncConfig && state.storeSettings && state.festivalTheme && state.integrations) {
     const configSet = {
@@ -2298,23 +2300,58 @@ async function writeFullStateToMongo(state, options = {}) {
     if (state.ippSettings) {
       configSet.ippSettings = state.ippSettings;
     }
-    tasks.push(
-      SystemConfigModel.updateOne(
-        { key: "singleton" },
-        { $set: configSet },
-        { upsert: true }
-      )
-    );
+    namedTasks.push({
+      name: "systemConfig",
+      run: () =>
+        SystemConfigModel.updateOne(
+          { key: "singleton" },
+          { $set: configSet },
+          { upsert: true }
+        )
+    });
   }
   for (const [key, spec] of Object.entries(COLLECTION_SYNC_SPECS)) {
     if (key === "musicLibrary" && !syncMusic) continue;
     if (targetCollections && !targetCollections.has(key)) continue;
     if (!Array.isArray(state[key])) continue;
-    tasks.push(syncCollection(spec[0], state[key], spec[1] || "id"));
+    namedTasks.push({
+      name: key,
+      run: () => syncCollection(spec[0], state[key], spec[1] || "id")
+    });
   }
-  if (tasks.length > 0) {
-    await Promise.all(tasks);
+  if (namedTasks.length === 0) {
+    return { ok: true, failedCollections: [] };
   }
+
+  const runBatch = async (batch) => {
+    const results = await Promise.allSettled(batch.map((t) => t.run()));
+    const failed = [];
+    results.forEach((r, idx) => {
+      if (r.status === "rejected") {
+        failed.push({
+          task: batch[idx],
+          reason: r.reason instanceof Error ? r.reason.message : String(r.reason)
+        });
+      }
+    });
+    return failed;
+  };
+
+  let failed = await runBatch(namedTasks);
+  if (failed.length > 0 && isMongoConnected()) {
+    // Retry failed collections once to recover from transient Atlas network blips
+    failed = await runBatch(failed.map((f) => f.task));
+  }
+  if (failed.length > 0) {
+    const summary = failed.map((f) => `${f.task.name}: ${f.reason}`).join(" | ");
+    console.warn(`[MERN DB] Collection sync failed -> ${summary}`);
+    return {
+      ok: false,
+      failedCollections: failed.map((f) => f.task.name),
+      error: summary
+    };
+  }
+  return { ok: true, failedCollections: [] };
 }
 async function readFullStateFromMongo() {
   if (!isMongoConnected()) return null;
@@ -2460,26 +2497,49 @@ class StoreManager {
   persistQueue = Promise.resolve();
   persistTimer = null;
   persistDirty = false;
+  mongoDirty = false;
+  hydrationDone = false;
+  lastSyncError = null;
   constructor() {
     this.db = this.load();
+    onMongoReconnect(() => {
+      if (this.hydrationDone && this.mongoDirty) {
+        console.log("[MERN DB] Reconnected — resyncing dirty state to MongoDB...");
+        this.save({ syncMusic: true });
+      }
+    });
   }
   async initDatabase() {
     const connected = await connectMongo();
     if (!connected) {
+      this.hydrationDone = true;
       return "json";
     }
     try {
       const existingMongoState = await readFullStateFromMongo();
-      if (existingMongoState) {
+      if (existingMongoState && !this.mongoDirty) {
         this.db = existingMongoState;
         this.persist(this.db);
         console.log("[MERN DB] Hydrated database state from MongoDB collections.");
       } else {
-        await writeFullStateToMongo(this.db);
-        console.log("[MERN DB] Seeded initial records into MongoDB collections.");
+        const res = await writeFullStateToMongo(this.db, { syncMusic: true });
+        if (res.ok) {
+          this.mongoDirty = false;
+          this.lastSyncError = null;
+          console.log(
+            existingMongoState
+              ? "[MERN DB] Preserved newer in-memory updates and synced to MongoDB."
+              : "[MERN DB] Seeded initial records into MongoDB collections."
+          );
+        } else {
+          this.mongoDirty = true;
+          this.lastSyncError = res.error || "Initial MongoDB sync failed";
+        }
       }
+      this.hydrationDone = true;
       return "mongodb";
     } catch (err) {
+      this.hydrationDone = true;
       console.warn("[MERN DB] MongoDB hydration warning:", err instanceof Error ? err.message : err);
       return "json";
     }
@@ -2525,46 +2585,91 @@ class StoreManager {
       this.persistDirty = false;
       this.persist(this.db);
     }
+    if (this.mongoDirty && isMongoConnected()) {
+      await this.saveNow({ syncMusic: true });
+    }
     await Promise.allSettled([this.persistQueue, this.mongoSyncQueue]);
+  }
+  buildMongoSnapshot(options = {}) {
+    const targetCollections = Array.isArray(options.collections) && options.collections.length > 0
+      ? options.collections
+      : null;
+    const syncMusic = targetCollections ? targetCollections.includes("musicLibrary") : Boolean(options.syncMusic);
+    const snapshot = {};
+    if (targetCollections) {
+      for (const key of targetCollections) {
+        if (this.db[key] !== void 0) {
+          snapshot[key] = JSON.parse(JSON.stringify(this.db[key]));
+        }
+      }
+      if (targetCollections.some((k) => SYSTEM_CONFIG_KEYS.has(k))) {
+        snapshot.storeSettings = JSON.parse(JSON.stringify(this.db.storeSettings));
+        snapshot.festivalTheme = JSON.parse(JSON.stringify(this.db.festivalTheme));
+        snapshot.integrations = JSON.parse(JSON.stringify(this.db.integrations));
+        if (this.db.chaiClubCampaign) {
+          snapshot.chaiClubCampaign = JSON.parse(JSON.stringify(this.db.chaiClubCampaign));
+        }
+        if (this.db.ippSettings) {
+          snapshot.ippSettings = JSON.parse(JSON.stringify(this.db.ippSettings));
+        }
+      }
+    } else {
+      const { musicLibrary, ...rest } = this.db;
+      Object.assign(snapshot, JSON.parse(JSON.stringify(rest)));
+      if (syncMusic) {
+        snapshot.musicLibrary = JSON.parse(JSON.stringify(musicLibrary || []));
+      }
+    }
+    return { snapshot, targetCollections, syncMusic };
+  }
+  enqueueMongoWrite(options = {}) {
+    if (!isMongoConnected()) {
+      this.mongoDirty = true;
+      return Promise.resolve({ ok: true, skipped: true, mode: "json-pending-sync", failedCollections: [] });
+    }
+    const { snapshot, targetCollections, syncMusic } = this.buildMongoSnapshot(options);
+    const writePromise = this.mongoSyncQueue
+      .catch(() => {})
+      .then(async () => {
+        const result = await writeFullStateToMongo(snapshot, { syncMusic, collections: targetCollections });
+        if (result.ok) {
+          // Only clear dirty flag after a full (non-targeted) sync succeeds
+          if (!targetCollections) {
+            this.mongoDirty = false;
+            this.lastSyncError = null;
+          }
+          return { ...result, mode: "mongodb" };
+        }
+        this.mongoDirty = true;
+        this.lastSyncError = result.error || "MongoDB sync failed";
+        return { ...result, mode: "mongodb-error" };
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.mongoDirty = true;
+        this.lastSyncError = msg;
+        console.warn("[MERN DB] Sync write error:", msg);
+        return { ok: false, mode: "mongodb-error", failedCollections: targetCollections || ["all"], error: msg };
+      });
+    this.mongoSyncQueue = writePromise;
+    return writePromise;
   }
   save(options = {}) {
     this.schedulePersist();
-    if (isMongoConnected()) {
-      const targetCollections = Array.isArray(options.collections) && options.collections.length > 0
-        ? options.collections
-        : null;
-      const syncMusic = targetCollections ? targetCollections.includes("musicLibrary") : Boolean(options.syncMusic);
-      const snapshot = {};
-      if (targetCollections) {
-        for (const key of targetCollections) {
-          if (this.db[key] !== void 0) {
-            snapshot[key] = JSON.parse(JSON.stringify(this.db[key]));
-          }
-        }
-        if (targetCollections.some((k) => SYSTEM_CONFIG_KEYS.has(k))) {
-          snapshot.storeSettings = JSON.parse(JSON.stringify(this.db.storeSettings));
-          snapshot.festivalTheme = JSON.parse(JSON.stringify(this.db.festivalTheme));
-          snapshot.integrations = JSON.parse(JSON.stringify(this.db.integrations));
-          if (this.db.chaiClubCampaign) {
-            snapshot.chaiClubCampaign = JSON.parse(JSON.stringify(this.db.chaiClubCampaign));
-          }
-          if (this.db.ippSettings) {
-            snapshot.ippSettings = JSON.parse(JSON.stringify(this.db.ippSettings));
-          }
-        }
-      } else {
-        const { musicLibrary, ...rest } = this.db;
-        Object.assign(snapshot, JSON.parse(JSON.stringify(rest)));
-        if (syncMusic) {
-          snapshot.musicLibrary = JSON.parse(JSON.stringify(musicLibrary || []));
-        }
-      }
-      this.mongoSyncQueue = this.mongoSyncQueue
-        .then(() => writeFullStateToMongo(snapshot, { syncMusic, collections: targetCollections }))
-        .catch((err) => {
-          console.warn("[MERN DB] Sync write error:", err instanceof Error ? err.message : err);
-        });
+    return this.enqueueMongoWrite(options);
+  }
+  async saveNow(options = {}) {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
     }
+    this.persistDirty = false;
+    try {
+      await this.persistAsync(this.db);
+    } catch (err) {
+      console.warn("[MERN DB] Disk persist error:", err instanceof Error ? err.message : err);
+    }
+    return this.enqueueMongoWrite(options);
   }
   async persistAsync(state) {
     await fs.promises.mkdir(DATA_DIR, { recursive: true });
