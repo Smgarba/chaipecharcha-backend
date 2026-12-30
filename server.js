@@ -253,7 +253,22 @@ function requireAdmin(req, res, next) {
     res.status(403).json({ error: "Forbidden: DB-verified admin or staff role required." });
     return;
   }
+  if (!store.hydrationDone && req.method !== "GET" && req.method !== "HEAD") {
+    res.status(503).json({ error: "Database is waking up. Please wait 2 seconds and try again." });
+    return;
+  }
   next();
+}
+async function commitAdminSave(res, collections) {
+  const sync = await store.saveNow({ collections });
+  if (!sync.ok) {
+    res.status(500).json({
+      error: "Database save failed — change was NOT permanently saved. Please retry.",
+      failedCollections: sync.failedCollections || []
+    });
+    return false;
+  }
+  return true;
 }
 function recordAudit(actor, action, target, details) {
   if (!Array.isArray(store.db.auditLogs)) store.db.auditLogs = [];
@@ -1174,7 +1189,7 @@ async function startServer() {
     res.json({ ok: true, kind, url, expiresAt: token.expiresAt, ttlSeconds });
   });
 
-  app.post("/api/admin/menu/bulk-availability", requireAuth, requireAdmin, (req, res) => {
+  app.post("/api/admin/menu/bulk-availability", requireAuth, requireAdmin, async (req, res) => {
     const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
     const isAvailable = Boolean(req.body?.isAvailable);
     if (ids.length === 0) {
@@ -1191,7 +1206,7 @@ async function startServer() {
     }
     recordAudit(req.authUser, "MENU_BULK_AVAILABILITY", `${updated} items`, `Set available=${isAvailable}`);
     invalidateSingleFlightCache("report:");
-    store.save({ collections: ["menuItems", "auditLogs"] });
+    if (!(await commitAdminSave(res, ["menuItems", "auditLogs"]))) return;
     const baseUrl = getMediaBaseUrl(req);
     io.emit("menu:updated", { menuItems: store.db.menuItems.map((m) => toClientMenuItem(m, baseUrl)) });
     res.json({ ok: true, updated, isAvailable });
@@ -4094,7 +4109,7 @@ async function startServer() {
       activities: store.db.activities || []
     });
   });
-  app.post("/api/admin/agents", requireAuth, requireAdmin, (req, res) => {
+  app.post("/api/admin/agents", requireAuth, requireAdmin, async (req, res) => {
     const { fullName, username, phone, password } = req.body || {};
     const cleanUsername = String(username || "").trim().toLowerCase().replace(/@chaipecharcha\.in$/, "").replace(/[^a-z0-9._-]/g, "");
     if (!fullName || cleanUsername.length < 3 || !password || String(password).length < 6) {
@@ -4150,10 +4165,10 @@ async function startServer() {
     store.db.users.push(agent);
     recordAudit(req.authUser, "SUPPORT_AGENT_HIRED", agent.email, `Hired ${agent.fullName}`);
     recordActivity(io, req.authUser, "admin", "SUPPORT_AGENT_HIRED", `Hired support agent ${agent.email}`);
-    store.save();
+    if (!(await commitAdminSave(res, ["users", "auditLogs", "activities"]))) return;
     res.status(201).json({ agent: sanitizeUser(agent) });
   });
-  app.post("/api/admin/users/:id/wallet", requireAuth, requireAdmin, (req, res) => {
+  app.post("/api/admin/users/:id/wallet", requireAuth, requireAdmin, async (req, res) => {
     const target = store.db.users.find((u) => u.id === req.params.id);
     if (!target) return void res.status(404).json({ error: "User not found." });
     const coins = Number(req.body?.deltaCoins ?? req.body?.coins ?? 0);
@@ -4162,10 +4177,10 @@ async function startServer() {
     creditWallet(target, coins, reason, io, true);
     recordAudit(req.authUser, "WALLET_ADJUSTED", target.email, `${coins > 0 ? "+" : ""}${coins} coins (${reason})`);
     recordActivity(io, req.authUser, "wallet", "ADMIN_WALLET_ADJUST", `${coins > 0 ? "+" : ""}${coins} coins for ${target.email}: ${reason}`);
-    store.save();
+    if (!(await commitAdminSave(res, ["users", "auditLogs", "activities"]))) return;
     res.json({ user: sanitizeUser(target) });
   });
-  app.patch("/api/admin/users/:id/moderation", requireAuth, requireAdmin, (req, res) => {
+  app.patch("/api/admin/users/:id/moderation", requireAuth, requireAdmin, async (req, res) => {
     const target = store.db.users.find((u) => u.id === req.params.id);
     if (!target) return void res.status(404).json({ error: "User not found." });
     if (target.id === req.authUser.id && req.body?.isBlocked) {
@@ -4193,7 +4208,7 @@ async function startServer() {
       "USER_MODERATION",
       `Updated ${target.email}: blocked=${target.isBlocked}, restricted=${target.isRestricted}, codBlocked=${target.codBlocked}`
     );
-    store.save();
+    if (!(await commitAdminSave(res, ["users", "auditLogs", "activities"]))) return;
     io.emit("user:updated", { user: sanitizeUser(target) });
     res.json({ user: sanitizeUser(target) });
   });
@@ -4218,7 +4233,7 @@ async function startServer() {
     };
     store.db.heroSlides.push(slide);
     recordAudit(req.authUser, "SLIDE_CREATED", slide.title, "Added hero slide");
-    store.save();
+    if (!(await commitAdminSave(res, ["heroSlides", "auditLogs"]))) return;
     const baseUrl = getMediaBaseUrl(req);
     io.emit("slides:updated", { heroSlides: store.db.heroSlides.filter((s) => s.active).map((s) => toClientSlide(s, baseUrl)) });
     res.status(201).json({ slide: toClientSlide(slide, baseUrl) });
@@ -4240,14 +4255,14 @@ async function startServer() {
         : "";
     }
     recordAudit(req.authUser, "SLIDE_UPDATED", slide.title, `Updated hero slide (active=${slide.active}, order=${slide.sortOrder})`);
-    store.save();
+    if (!(await commitAdminSave(res, ["heroSlides", "auditLogs"]))) return;
     const baseUrl = getMediaBaseUrl(req);
     io.emit("slides:updated", { heroSlides: store.db.heroSlides.slice().sort((a, b) => a.sortOrder - b.sortOrder).filter((s) => s.active).map((s) => toClientSlide(s, baseUrl)) });
     res.json({ slide: toClientSlide(slide, baseUrl) });
   });
-  app.delete("/api/admin/slides/:id", requireAuth, requireAdmin, (req, res) => {
+  app.delete("/api/admin/slides/:id", requireAuth, requireAdmin, async (req, res) => {
     store.db.heroSlides = store.db.heroSlides.filter((s) => s.id !== req.params.id);
-    store.save();
+    if (!(await commitAdminSave(res, ["heroSlides", "auditLogs"]))) return;
     const baseUrl = getMediaBaseUrl(req);
     io.emit("slides:updated", { heroSlides: store.db.heroSlides.filter((s) => s.active).map((s) => toClientSlide(s, baseUrl)) });
     res.json({ ok: true });
@@ -4257,7 +4272,7 @@ async function startServer() {
     const list = (store.db.musicLibrary || []).map((t) => toClientTrack(t, baseUrl));
     res.json({ musicLibrary: list });
   });
-  app.post("/api/admin/music", requireAuth, requireAdmin, (req, res) => {
+  app.post("/api/admin/music", requireAuth, requireAdmin, async (req, res) => {
     const { title, artist = "Uploaded Audio", category = "Admin Upload", audioDataUrl, audioUrl, durationSec = 45 } = req.body || {};
     const cleanTitle = String(title || "").trim();
     const rawAudio = String(audioDataUrl || audioUrl || "").trim();
@@ -4296,12 +4311,12 @@ async function startServer() {
     };
     store.db.musicLibrary.unshift(track);
     recordAudit(req.authUser, "MUSIC_UPLOADED", track.title, `${track.category}`);
-    store.save({ syncMusic: true });
+    if (!(await commitAdminSave(res, ["musicLibrary", "auditLogs"]))) return;
     const baseUrl = getMediaBaseUrl(req);
     io.emit("music:updated", { musicLibrary: store.db.musicLibrary.map((t) => toClientTrack(t, baseUrl)) });
     res.status(201).json({ track: toClientTrack(track, baseUrl) });
   });
-  app.patch("/api/admin/music/:id", requireAuth, requireAdmin, (req, res) => {
+  app.patch("/api/admin/music/:id", requireAuth, requireAdmin, async (req, res) => {
     const track = (store.db.musicLibrary || []).find((t) => t.id === req.params.id);
     if (!track) return void res.status(404).json({ error: "Track not found." });
     if (typeof req.body?.title === "string" && req.body.title.trim()) track.title = req.body.title.trim();
@@ -4310,14 +4325,14 @@ async function startServer() {
     if (typeof req.body?.isTrending === "boolean") track.isTrending = req.body.isTrending;
     track.updatedAt = new Date().toISOString();
     recordAudit(req.authUser, "MUSIC_UPDATED", track.title, `${track.category}`);
-    store.save({ syncMusic: true });
+    if (!(await commitAdminSave(res, ["musicLibrary", "auditLogs"]))) return;
     const baseUrl = getMediaBaseUrl(req);
     io.emit("music:updated", { musicLibrary: store.db.musicLibrary.map((t) => toClientTrack(t, baseUrl)) });
     res.json({ track: toClientTrack(track, baseUrl) });
   });
-  app.delete("/api/admin/music/:id", requireAuth, requireAdmin, (req, res) => {
+  app.delete("/api/admin/music/:id", requireAuth, requireAdmin, async (req, res) => {
     store.db.musicLibrary = store.db.musicLibrary.filter((t) => t.id !== req.params.id);
-    store.save({ syncMusic: true });
+    if (!(await commitAdminSave(res, ["musicLibrary"]))) return;
     const baseUrl = getMediaBaseUrl(req);
     io.emit("music:updated", { musicLibrary: store.db.musicLibrary.map((t) => toClientTrack(t, baseUrl)) });
     res.json({ ok: true });
@@ -4394,7 +4409,7 @@ async function startServer() {
     const list = Array.isArray(store.db.storeSettings?.socialLinks) ? store.db.storeSettings.socialLinks : [];
     res.json({ socialLinks: list });
   });
-  app.post("/api/admin/social-links", requireAuth, requireAdmin, (req, res) => {
+  app.post("/api/admin/social-links", requireAuth, requireAdmin, async (req, res) => {
     const platformRaw = String(req.body?.platform || "website").trim().toLowerCase();
     const platform = ALLOWED_SOCIAL_PLATFORMS.has(platformRaw) ? platformRaw : "website";
     const safeUrl = sanitizeSocialLinkUrl(req.body?.url, platform);
@@ -4414,7 +4429,7 @@ async function startServer() {
     };
     store.db.storeSettings.socialLinks.push(entry);
     recordAudit(req.authUser, "SOCIAL_LINK_ADDED", label, `${platform}: ${safeUrl}`);
-    store.save();
+    if (!(await commitAdminSave(res, ["storeSettings", "auditLogs"]))) return;
     io.emit("store:updated", { storeSettings: store.db.storeSettings });
     res.status(201).json({
       socialLink: entry,
@@ -4422,7 +4437,7 @@ async function startServer() {
       storeSettings: store.db.storeSettings
     });
   });
-  app.patch("/api/admin/social-links/:id", requireAuth, requireAdmin, (req, res) => {
+  app.patch("/api/admin/social-links/:id", requireAuth, requireAdmin, async (req, res) => {
     const list = Array.isArray(store.db.storeSettings.socialLinks) ? store.db.storeSettings.socialLinks : [];
     const target = list.find((item) => item.id === req.params.id);
     if (!target) {
@@ -4442,7 +4457,7 @@ async function startServer() {
       target.label = req.body.label.trim().slice(0, 40) || DEFAULT_PLATFORM_LABELS[platform] || platform;
     }
     recordAudit(req.authUser, "SOCIAL_LINK_UPDATED", target.label, `${target.platform}: ${target.url}`);
-    store.save();
+    if (!(await commitAdminSave(res, ["storeSettings", "auditLogs"]))) return;
     io.emit("store:updated", { storeSettings: store.db.storeSettings });
     res.json({
       socialLink: target,
@@ -4450,7 +4465,7 @@ async function startServer() {
       storeSettings: store.db.storeSettings
     });
   });
-  app.delete("/api/admin/social-links/:id", requireAuth, requireAdmin, (req, res) => {
+  app.delete("/api/admin/social-links/:id", requireAuth, requireAdmin, async (req, res) => {
     const list = Array.isArray(store.db.storeSettings.socialLinks) ? store.db.storeSettings.socialLinks : [];
     const idx = list.findIndex((item) => item.id === req.params.id);
     if (idx === -1) {
@@ -4460,7 +4475,7 @@ async function startServer() {
     const [removed] = list.splice(idx, 1);
     store.db.storeSettings.socialLinks = list;
     recordAudit(req.authUser, "SOCIAL_LINK_DELETED", removed?.label || req.params.id, removed?.url || "");
-    store.save();
+    if (!(await commitAdminSave(res, ["storeSettings", "auditLogs"]))) return;
     io.emit("store:updated", { storeSettings: store.db.storeSettings });
     res.json({
       deletedId: req.params.id,
@@ -4506,7 +4521,7 @@ async function startServer() {
   app.get("/api/admin/registrations", requireAuth, requireAdmin, (_req, res) => {
     res.json({ registrations: getNormalizedRegistrations() });
   });
-  app.post("/api/admin/registrations", requireAuth, requireAdmin, (req, res) => {
+  app.post("/api/admin/registrations", requireAuth, requireAdmin, async (req, res) => {
     const title = String(req.body?.title || "").trim().slice(0, 120);
     if (!title) {
       res.status(400).json({ error: "Registration / certificate title is required." });
@@ -4548,14 +4563,14 @@ async function startServer() {
     };
     store.db.storeSettings.trustRegistrations.push(entry);
     recordAudit(req.authUser, "REGISTRATION_ADDED", title, `${category}${registrationNumber ? ` · ${registrationNumber}` : ""}`);
-    store.save();
+    if (!(await commitAdminSave(res, ["storeSettings", "auditLogs"]))) return;
     io.emit("store:updated", { storeSettings: store.db.storeSettings });
     res.status(201).json({
       registration: entry,
       registrations: getNormalizedRegistrations()
     });
   });
-  app.patch("/api/admin/registrations/:id", requireAuth, requireAdmin, (req, res) => {
+  app.patch("/api/admin/registrations/:id", requireAuth, requireAdmin, async (req, res) => {
     const list = Array.isArray(store.db.storeSettings.trustRegistrations)
       ? store.db.storeSettings.trustRegistrations
       : [];
@@ -4605,14 +4620,14 @@ async function startServer() {
     if (Number.isFinite(Number(req.body?.sortOrder))) target.sortOrder = Number(req.body.sortOrder);
     target.updatedAt = new Date().toISOString();
     recordAudit(req.authUser, "REGISTRATION_UPDATED", target.title, target.category);
-    store.save();
+    if (!(await commitAdminSave(res, ["storeSettings", "auditLogs"]))) return;
     io.emit("store:updated", { storeSettings: store.db.storeSettings });
     res.json({
       registration: target,
       registrations: getNormalizedRegistrations()
     });
   });
-  app.delete("/api/admin/registrations/:id", requireAuth, requireAdmin, (req, res) => {
+  app.delete("/api/admin/registrations/:id", requireAuth, requireAdmin, async (req, res) => {
     const list = Array.isArray(store.db.storeSettings.trustRegistrations)
       ? store.db.storeSettings.trustRegistrations
       : [];
@@ -4624,7 +4639,7 @@ async function startServer() {
     const [removed] = list.splice(idx, 1);
     store.db.storeSettings.trustRegistrations = list;
     recordAudit(req.authUser, "REGISTRATION_DELETED", removed?.title || req.params.id, removed?.category || "");
-    store.save();
+    if (!(await commitAdminSave(res, ["storeSettings", "auditLogs"]))) return;
     io.emit("store:updated", { storeSettings: store.db.storeSettings });
     res.json({
       deletedId: req.params.id,
@@ -4632,7 +4647,7 @@ async function startServer() {
     });
   });
 
-  app.patch("/api/admin/store-settings", requireAuth, requireAdmin, (req, res) => {
+  app.patch("/api/admin/store-settings", requireAuth, requireAdmin, async (req, res) => {
     const s = store.db.storeSettings;
     if (typeof req.body?.isKitchenOpen === "boolean") s.isKitchenOpen = req.body.isKitchenOpen;
     if (typeof req.body?.isPaused === "boolean") s.isPaused = req.body.isPaused;
@@ -4662,11 +4677,11 @@ async function startServer() {
       s.socialLinks = cleaned;
     }
     recordAudit(req.authUser, "STORE_SETTINGS_UPDATED", "Kitchen Hub", `Open=${s.isKitchenOpen}, Paused=${s.isPaused}, SocialLinks=${(s.socialLinks || []).length}`);
-    store.save();
+    if (!(await commitAdminSave(res, ["storeSettings", "auditLogs"]))) return;
     io.emit("store:updated", { storeSettings: s });
     res.json({ storeSettings: s });
   });
-  const handleThemeUpdate = (req, res) => {
+  const handleThemeUpdate = async (req, res) => {
     const presetKey = req.body?.presetKey;
     if (presetKey && FESTIVAL_PRESETS[presetKey]) {
       store.db.festivalTheme = { ...FESTIVAL_PRESETS[presetKey] };
@@ -4678,16 +4693,16 @@ async function startServer() {
     }
     recordAudit(req.authUser, "FESTIVAL_THEME_UPDATED", store.db.festivalTheme.name, store.db.festivalTheme.taglineBanner);
     recordActivity(io, req.authUser, "admin", "THEME_UPDATED", `Activated 3D Festival Theme: ${store.db.festivalTheme.name}`);
-    store.save();
+    if (!(await commitAdminSave(res, ["festivalTheme", "auditLogs", "activities"]))) return;
     io.emit("theme:updated", { festivalTheme: store.db.festivalTheme });
     res.json({ festivalTheme: store.db.festivalTheme });
   };
   app.patch("/api/admin/theme", requireAuth, requireAdmin, handleThemeUpdate);
   app.post("/api/admin/theme", requireAuth, requireAdmin, handleThemeUpdate);
-  app.patch("/api/admin/integrations", requireAuth, requireAdmin, (req, res) => {
+  app.patch("/api/admin/integrations", requireAuth, requireAdmin, async (req, res) => {
     Object.assign(store.db.integrations, req.body || {});
     recordAudit(req.authUser, "INTEGRATIONS_UPDATED", "Platform Settings", "Updated operational thresholds");
-    store.save();
+    if (!(await commitAdminSave(res, ["integrations", "auditLogs"]))) return;
     res.json({ integrations: store.db.integrations });
   });
   app.post("/api/admin/orders/:id/verify-payment", requireAuth, requireAdmin, (req, res) => {
@@ -5125,7 +5140,7 @@ async function startServer() {
     };
     store.db.menuItems.push(item);
     recordAudit(req.authUser, "MENU_CREATED", item.name, `\u20B9${item.price} (${item.sku})`);
-    store.save({ collections: ["menuItems", "auditLogs"] });
+    if (!(await commitAdminSave(res, ["menuItems", "auditLogs"]))) return;
     const baseUrl = getMediaBaseUrl(req);
     io.emit("menu:updated", { menuItems: store.db.menuItems.map((m) => toClientMenuItem(m, baseUrl)) });
     res.status(201).json({ item: toClientMenuItem(item, baseUrl) });
@@ -5179,23 +5194,23 @@ async function startServer() {
       item.slotTags = body.slotTags.map((s) => String(s).trim()).filter(Boolean);
     }
     recordAudit(req.authUser, "MENU_UPDATED", item.name, `Price \u20B9${item.price}, Avail=${item.isAvailable}`);
-    store.save({ collections: ["menuItems", "auditLogs"] });
+    if (!(await commitAdminSave(res, ["menuItems", "auditLogs"]))) return;
     const baseUrl = getMediaBaseUrl(req);
     const clientItems = store.db.menuItems.map((m) => toClientMenuItem(m, baseUrl));
     io.emit("menu:updated", { menuItems: clientItems });
     res.json({ item: toClientMenuItem(item, baseUrl), menuItems: clientItems });
   });
-  app.delete("/api/admin/menu/:id", requireAuth, requireAdmin, (req, res) => {
+  app.delete("/api/admin/menu/:id", requireAuth, requireAdmin, async (req, res) => {
     const existing = store.db.menuItems.find((m) => m.id === req.params.id);
     if (!existing) return void res.status(404).json({ error: "Menu item not found." });
     store.db.menuItems = store.db.menuItems.filter((m) => m.id !== req.params.id);
     recordAudit(req.authUser, "MENU_DELETED", existing.name, `Removed ${existing.sku}`);
-    store.save({ collections: ["menuItems", "auditLogs"] });
+    if (!(await commitAdminSave(res, ["menuItems", "auditLogs"]))) return;
     const baseUrl = getMediaBaseUrl(req);
     io.emit("menu:updated", { menuItems: store.db.menuItems.map((m) => toClientMenuItem(m, baseUrl)) });
     res.json({ ok: true, id: existing.id });
   });
-  app.post("/api/admin/menu/bulk-price", requireAuth, requireAdmin, (req, res) => {
+  app.post("/api/admin/menu/bulk-price", requireAuth, requireAdmin, async (req, res) => {
     const pct = Number(req.body?.percentChange || 0);
     if (!pct || Math.abs(pct) > 50) {
       res.status(400).json({ error: "Percentage change must be non-zero and within \xB150%." });
@@ -5208,22 +5223,22 @@ async function startServer() {
       }
     }
     recordAudit(req.authUser, "MENU_BULK_PRICE", "All Items", `${pct > 0 ? "+" : ""}${pct}% adjustment`);
-    store.save({ collections: ["menuItems", "auditLogs"] });
+    if (!(await commitAdminSave(res, ["menuItems", "auditLogs"]))) return;
     const baseUrl = getMediaBaseUrl(req);
     const clientItems = store.db.menuItems.map((m) => toClientMenuItem(m, baseUrl));
     io.emit("menu:updated", { menuItems: clientItems });
     res.json({ menuItems: clientItems });
   });
-  app.patch("/api/admin/ingredients/:id", requireAuth, requireAdmin, (req, res) => {
+  app.patch("/api/admin/ingredients/:id", requireAuth, requireAdmin, async (req, res) => {
     const ing = store.db.ingredients.find((i) => i.id === req.params.id);
     if (!ing) return void res.status(404).json({ error: "Ingredient not found." });
     if (typeof req.body?.addQty === "number") ing.stockQty = Math.max(0, Number((ing.stockQty + req.body.addQty).toFixed(2)));
     if (typeof req.body?.stockQty === "number") ing.stockQty = Math.max(0, req.body.stockQty);
     recordAudit(req.authUser, "INVENTORY_ADJUSTED", ing.name, `Stock=${ing.stockQty} ${ing.unit}`);
-    store.save();
+    if (!(await commitAdminSave(res, ["ingredients", "auditLogs"]))) return;
     res.json({ ingredient: ing });
   });
-  app.post("/api/admin/suppliers", requireAuth, requireAdmin, (req, res) => {
+  app.post("/api/admin/suppliers", requireAuth, requireAdmin, async (req, res) => {
     const { name, contactPerson, phone, category, paymentTerms = "Net 7" } = req.body || {};
     if (!name || !phone) return void res.status(400).json({ error: "Supplier name and phone required." });
     const supplier = {
@@ -5237,10 +5252,10 @@ async function startServer() {
     };
     store.db.suppliers.push(supplier);
     recordAudit(req.authUser, "SUPPLIER_ADDED", supplier.name, supplier.category);
-    store.save();
+    if (!(await commitAdminSave(res, ["suppliers", "auditLogs"]))) return;
     res.status(201).json({ supplier });
   });
-  app.post("/api/admin/coupons", requireAuth, requireAdmin, (req, res) => {
+  app.post("/api/admin/coupons", requireAuth, requireAdmin, async (req, res) => {
     const {
       code,
       title,
@@ -5275,10 +5290,10 @@ async function startServer() {
     store.db.coupons.unshift(coupon);
     recordAudit(req.authUser, "COUPON_CREATED", coupon.code, `${coupon.type} ${coupon.value}`);
     recordActivity(io, req.authUser, "admin", "COUPON_CREATED", `Created coupon ${coupon.code}`);
-    store.save();
+    if (!(await commitAdminSave(res, ["coupons", "auditLogs", "activities"]))) return;
     res.status(201).json({ coupon });
   });
-  app.patch("/api/admin/coupons/:id", requireAuth, requireAdmin, (req, res) => {
+  app.patch("/api/admin/coupons/:id", requireAuth, requireAdmin, async (req, res) => {
     const coupon = store.db.coupons.find((c) => c.id === req.params.id);
     if (!coupon) return void res.status(404).json({ error: "Coupon not found." });
     if (typeof req.body?.code === "string" && req.body.code.trim()) coupon.code = req.body.code.trim().toUpperCase();
@@ -5295,18 +5310,18 @@ async function startServer() {
     if (typeof req.body?.active === "boolean") coupon.active = req.body.active;
     if (typeof req.body?.expiresAt === "string") coupon.expiresAt = req.body.expiresAt;
     recordAudit(req.authUser, "COUPON_UPDATED", coupon.code, `Active=${coupon.active}, Value=${coupon.value}`);
-    store.save();
+    if (!(await commitAdminSave(res, ["coupons", "auditLogs"]))) return;
     res.json({ coupon });
   });
-  app.delete("/api/admin/coupons/:id", requireAuth, requireAdmin, (req, res) => {
+  app.delete("/api/admin/coupons/:id", requireAuth, requireAdmin, async (req, res) => {
     const existing = store.db.coupons.find((c) => c.id === req.params.id);
     if (!existing) return void res.status(404).json({ error: "Coupon not found." });
     store.db.coupons = store.db.coupons.filter((c) => c.id !== req.params.id);
     recordAudit(req.authUser, "COUPON_DELETED", existing.code, "Deleted coupon");
-    store.save();
+    if (!(await commitAdminSave(res, ["coupons", "auditLogs"]))) return;
     res.json({ ok: true });
   });
-  app.post("/api/admin/expenses", requireAuth, requireAdmin, (req, res) => {
+  app.post("/api/admin/expenses", requireAuth, requireAdmin, async (req, res) => {
     const { title, category = "Operations", amount, paymentMode = "UPI", note = "" } = req.body || {};
     if (!title || Number(amount) <= 0) return void res.status(400).json({ error: "Expense title and positive amount required." });
     const entry = {
@@ -5321,10 +5336,10 @@ async function startServer() {
     };
     store.db.expenses.unshift(entry);
     recordAudit(req.authUser, "EXPENSE_LOGGED", entry.title, `\u20B9${entry.amount}`);
-    store.save();
+    if (!(await commitAdminSave(res, ["expenses", "auditLogs"]))) return;
     res.status(201).json({ expense: entry });
   });
-  app.post("/api/admin/delivery-notices", requireAuth, requireAdmin, (req, res) => {
+  app.post("/api/admin/delivery-notices", requireAuth, requireAdmin, async (req, res) => {
     const { title, message, priority = "normal" } = req.body || {};
     if (!title || !message) return void res.status(400).json({ error: "Notice title and message required." });
     const notice = {
@@ -5337,27 +5352,27 @@ async function startServer() {
     };
     store.db.deliveryNotices.unshift(notice);
     recordAudit(req.authUser, "RIDER_NOTICE_POSTED", notice.title, notice.priority);
-    store.save();
+    if (!(await commitAdminSave(res, ["deliveryNotices", "auditLogs"]))) return;
     io.emit("delivery:notices_updated", { notices: store.db.deliveryNotices });
     res.status(201).json({ notice });
   });
-  app.post("/api/admin/delivery-partners/:id/settle-cod", requireAuth, requireAdmin, (req, res) => {
+  app.post("/api/admin/delivery-partners/:id/settle-cod", requireAuth, requireAdmin, async (req, res) => {
     const partner = store.db.deliveryPartners.find((p) => p.id === req.params.id);
     if (!partner) return void res.status(404).json({ error: "Partner not found." });
     const cleared = partner.codCashHeld;
     partner.codCashHeld = 0;
     recordAudit(req.authUser, "COD_SETTLED", partner.name, `Settled \u20B9${cleared} via ${req.body?.method || "UPI QR"} (${partner.upiId})`);
-    store.save();
+    if (!(await commitAdminSave(res, ["deliveryPartners", "auditLogs"]))) return;
     io.emit("delivery:partners_updated", { partners: store.db.deliveryPartners });
     res.json({ partner });
   });
-  app.patch("/api/admin/users/:id/role", requireAuth, requireAdmin, (req, res) => {
+  app.patch("/api/admin/users/:id/role", requireAuth, requireAdmin, async (req, res) => {
     const target = store.db.users.find((u) => u.id === req.params.id);
     if (!target) return void res.status(404).json({ error: "User not found." });
     const nextRole = req.body?.role;
     target.role = nextRole;
     recordAudit(req.authUser, "RBAC_ROLE_CHANGED", target.email, `Role -> ${nextRole}`);
-    store.save();
+    if (!(await commitAdminSave(res, ["users", "auditLogs"]))) return;
     res.json({ user: sanitizeUser(target) });
   });
   app.get("/api/charcha/state", (req, res) => {
@@ -5987,27 +6002,27 @@ async function startServer() {
     store.save();
     res.json({ challenge: ch });
   });
-  app.patch("/api/admin/charcha/posts/:id", requireAuth, requireAdmin, (req, res) => {
+  app.patch("/api/admin/charcha/posts/:id", requireAuth, requireAdmin, async (req, res) => {
     const post = store.db.communityPosts.find((p) => p.id === req.params.id);
     if (!post) return void res.status(404).json({ error: "Post not found." });
     if (typeof req.body?.isPaused === "boolean") post.isPaused = req.body.isPaused;
     recordAudit(req.authUser, "POST_MODERATION", post.title, `Paused=${post.isPaused}`);
     recordActivity(io, req.authUser, "admin", "POST_MODERATED", `${post.isPaused ? "Paused" : "Resumed"} post "${post.title}"`);
-    store.save();
+    if (!(await commitAdminSave(res, ["communityPosts", "auditLogs", "activities"]))) return;
     io.emit("community:post_created", { post });
     res.json({ post });
   });
-  app.delete("/api/admin/charcha/posts/:id", requireAuth, requireAdmin, (req, res) => {
+  app.delete("/api/admin/charcha/posts/:id", requireAuth, requireAdmin, async (req, res) => {
     const existing = store.db.communityPosts.find((p) => p.id === req.params.id);
     if (!existing) return void res.status(404).json({ error: "Post not found." });
     store.db.communityPosts = store.db.communityPosts.filter((p) => p.id !== req.params.id);
     recordAudit(req.authUser, "POST_DELETED", existing.title, `Deleted post by ${existing.authorHandle}`);
     recordActivity(io, req.authUser, "admin", "POST_DELETED", `Deleted community post "${existing.title}"`);
-    store.save();
+    if (!(await commitAdminSave(res, ["communityPosts", "auditLogs", "activities"]))) return;
     io.emit("community:post_created", { at: Date.now() });
     res.json({ ok: true });
   });
-  app.patch("/api/admin/charcha/projects/:id", requireAuth, requireAdmin, (req, res) => {
+  app.patch("/api/admin/charcha/projects/:id", requireAuth, requireAdmin, async (req, res) => {
     const project = store.db.projects.find((p) => p.id === req.params.id);
     if (!project) return void res.status(404).json({ error: "Project not found." });
     if (typeof req.body?.title === "string" && req.body.title.trim()) project.title = req.body.title.trim();
@@ -6020,21 +6035,21 @@ async function startServer() {
     if (typeof req.body?.isFeatured === "boolean") project.isFeatured = req.body.isFeatured;
     recordAudit(req.authUser, "PROJECT_UPDATED", project.title, `Status=${project.status}, Paused=${project.isPaused}`);
     recordActivity(io, req.authUser, "admin", "PROJECT_MODERATED", `Updated project "${project.title}"`);
-    store.save();
+    if (!(await commitAdminSave(res, ["projects", "auditLogs", "activities"]))) return;
     io.emit("project:updated", { project });
     res.json({ project });
   });
-  app.delete("/api/admin/charcha/projects/:id", requireAuth, requireAdmin, (req, res) => {
+  app.delete("/api/admin/charcha/projects/:id", requireAuth, requireAdmin, async (req, res) => {
     const existing = store.db.projects.find((p) => p.id === req.params.id);
     if (!existing) return void res.status(404).json({ error: "Project not found." });
     store.db.projects = store.db.projects.filter((p) => p.id !== req.params.id);
     recordAudit(req.authUser, "PROJECT_DELETED", existing.title, "Removed project");
     recordActivity(io, req.authUser, "admin", "PROJECT_DELETED", `Deleted project "${existing.title}"`);
-    store.save();
+    if (!(await commitAdminSave(res, ["projects", "auditLogs", "activities"]))) return;
     io.emit("project:updated", { at: Date.now() });
     res.json({ ok: true });
   });
-  app.patch("/api/admin/charcha/challenges/:id", requireAuth, requireAdmin, (req, res) => {
+  app.patch("/api/admin/charcha/challenges/:id", requireAuth, requireAdmin, async (req, res) => {
     const ch = store.db.challenges.find((c) => c.id === req.params.id);
     if (!ch) return void res.status(404).json({ error: "Challenge not found." });
     if (typeof req.body?.title === "string" && req.body.title.trim()) ch.title = req.body.title.trim();
@@ -6045,16 +6060,16 @@ async function startServer() {
     if (req.body?.status === "Active" || req.body?.status === "Terminated") ch.status = req.body.status;
     recordAudit(req.authUser, "CHALLENGE_UPDATED", ch.title, `Status=${ch.status}`);
     recordActivity(io, req.authUser, "admin", "CHALLENGE_MODERATED", `Set challenge "${ch.title}" to ${ch.status}`);
-    store.save();
+    if (!(await commitAdminSave(res, ["challenges", "auditLogs", "activities"]))) return;
     io.emit("project:updated", { at: Date.now() });
     res.json({ challenge: ch });
   });
-  app.delete("/api/admin/charcha/challenges/:id", requireAuth, requireAdmin, (req, res) => {
+  app.delete("/api/admin/charcha/challenges/:id", requireAuth, requireAdmin, async (req, res) => {
     const existing = store.db.challenges.find((c) => c.id === req.params.id);
     if (!existing) return void res.status(404).json({ error: "Challenge not found." });
     store.db.challenges = store.db.challenges.filter((c) => c.id !== req.params.id);
     recordAudit(req.authUser, "CHALLENGE_DELETED", existing.title, "Deleted challenge");
-    store.save();
+    if (!(await commitAdminSave(res, ["challenges", "auditLogs"]))) return;
     io.emit("project:updated", { at: Date.now() });
     res.json({ ok: true });
   });
