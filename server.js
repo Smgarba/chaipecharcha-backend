@@ -981,6 +981,12 @@ async function startServer() {
   app.use("/api/auth", createPoolMiddleware("auth", 50));
   app.use("/api/orders", createPoolMiddleware("checkout", 60));
   app.use("/api/admin", createAdminGatewayMiddleware(), createPoolMiddleware("admin", 40));
+  app.use("/api", async (req, _res, next) => {
+    if (!store.hydrationDone && req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS") {
+      await store.waitForHydration(8000);
+    }
+    next();
+  });
   app.use(attachUser);
   // Public minimal service discovery / health snapshot
   app.get("/api/system/status", (_req, res) => {
@@ -1167,7 +1173,7 @@ async function startServer() {
     store.db.archivedRecords.trafficEvents = store.db.archivedRecords.trafficEvents.slice(-2000);
 
     recordAudit(req.authUser, "DATA_ARCHIVED", `>${cutoffDays}d`, `Archived ${archivedActivities} activities, ${archivedTraffic} traffic rows`);
-    priorityQueue.enqueue("low", "archive_persist", () => store.save());
+    priorityQueue.enqueue("low", "archive_persist", () => store.save({ collections: ["activities", "auditLogs"] }));
     res.json({
       ok: true,
       cutoffDays,
@@ -1185,7 +1191,7 @@ async function startServer() {
     const token = createSignedResourceToken({ kind, id: "latest", ttlSeconds });
     const url = `/api/signed/export/${kind}?exp=${token.exp}&sig=${encodeURIComponent(token.sig)}`;
     recordAudit(req.authUser, "SIGNED_EXPORT_CREATED", kind, `Expires at ${token.expiresAt}`);
-    store.save();
+    store.save({ collections: ["auditLogs"] });
     res.json({ ok: true, kind, url, expiresAt: token.expiresAt, ttlSeconds });
   });
 
@@ -1656,10 +1662,14 @@ async function startServer() {
           store.db.storeSettings[settingsKey] = cdnUrl;
         }
       }
-      store.save();
-      io.emit("menu:updated", { menuItems: store.db.menuItems });
-      io.emit("slides:updated", { heroSlides: store.db.heroSlides.filter((s) => s.active) });
-      io.emit("stories:updated", { stories: store.db.stories.filter(isStoryVisibleOnFeed) });
+      if (uploaded > 0 || reusedFromCache > 0) {
+        store.save({
+          collections: ["menuItems", "heroSlides", "stories", "communityPosts", "projects", "ippMarketingAssets", "storeSettings"]
+        });
+        io.emit("menu:updated", { menuItems: store.db.menuItems });
+        io.emit("slides:updated", { heroSlides: store.db.heroSlides.filter((s) => s.active) });
+        io.emit("stories:updated", { stories: store.db.stories.filter(isStoryVisibleOnFeed) });
+      }
       console.log(
         `[Cloudinary] Migration (${reason}) done: uploaded=${uploaded}, already=${alreadyOnCloudinary}, reused=${reusedFromCache}, missing=${missingOrUnreachable}, failed=${failed}`
       );
@@ -6250,6 +6260,28 @@ ${urls.map(
     console.log(
       `Chuskify ${BACKEND_ONLY ? "API backend" : "server"} listening on http://0.0.0.0:${PORT} (instance=${INSTANCE_ID})`
     );
+    store.onRemoteUpdate((keys) => {
+      const baseUrl = getMediaBaseUrl();
+      if (keys.includes("menuItems")) {
+        invalidateSingleFlightCache("report:");
+        io.emit("menu:updated", { menuItems: (store.db.menuItems || []).map((m) => toClientMenuItem(m, baseUrl)) });
+      }
+      if (keys.includes("storeSettings")) {
+        io.emit("store:updated", { storeSettings: store.db.storeSettings });
+      }
+      if (keys.includes("festivalTheme")) {
+        io.emit("theme:updated", { festivalTheme: store.db.festivalTheme });
+      }
+      if (keys.includes("heroSlides")) {
+        io.emit("slides:updated", { heroSlides: (store.db.heroSlides || []).filter((s) => s.active) });
+      }
+      if (keys.includes("stories")) {
+        io.emit("stories:updated", { stories: (store.db.stories || []).filter(isStoryVisibleOnFeed) });
+      }
+      if (keys.includes("musicLibrary")) {
+        io.emit("music:updated", { musicLibrary: (store.db.musicLibrary || []).map((t) => toClientTrack(t, baseUrl)) });
+      }
+    });
     store
       .initDatabase()
       .then((mode) => {
