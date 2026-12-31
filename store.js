@@ -703,14 +703,19 @@ const AGREEMENT_TEMPLATE_SECTIONS = [
   { key: "governing_signatures", title: "18. Digital Acceptance & Governing Audit Trail", defaultText: "Agreement becomes binding only once every listed collaborator explicitly clicks Approve on the current version." }
 ];
 const ADMIN_ROLES = [
+  "super_admin",
   "admin",
   "owner",
   "manager",
+  "order_manager",
   "kitchen_manager",
   "chef",
-  "delivery_staff",
+  "finance_manager",
   "accountant",
-  "support_agent"
+  "support_staff",
+  "support_agent",
+  "delivery_manager",
+  "delivery_staff"
 ];
 function isAdminRole(role) {
   return Boolean(role && ADMIN_ROLES.includes(role));
@@ -2098,6 +2103,7 @@ function normalizeDatabaseState(parsed) {
     if (typeof u.isRestricted !== "boolean") u.isRestricted = false;
     if (!Array.isArray(u.seenStoryIds)) u.seenStoryIds = [];
     if (!Array.isArray(u.blockedIds)) u.blockedIds = [];
+    if (!Array.isArray(u.savedAddresses)) u.savedAddresses = [];
     const existingCard = typeof u.loyaltyCardNumber === "string" ? u.loyaltyCardNumber.trim() : "";
     if (!existingCard || usedCardNumbers.has(existingCard)) {
       u.loyaltyCardNumber = generateUniqueLoyaltyCardNumber(
@@ -2211,6 +2217,11 @@ function normalizeDatabaseState(parsed) {
   if (!Array.isArray(parsed.ippMarketingAssets)) parsed.ippMarketingAssets = [];
   if (!Array.isArray(parsed.ippAuditLogs)) parsed.ippAuditLogs = [];
   if (!Array.isArray(parsed.visitorEvents)) parsed.visitorEvents = [];
+  if (!Array.isArray(parsed.supportTickets)) parsed.supportTickets = [];
+  for (const tkt of parsed.supportTickets) {
+    if (tkt && !Array.isArray(tkt.messages)) tkt.messages = [];
+  }
+  if (!Array.isArray(parsed.securityEvents)) parsed.securityEvents = [];
   return parsed;
 }
 function stripMongoMeta(docs) {
