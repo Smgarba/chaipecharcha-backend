@@ -8,6 +8,7 @@ import sharp from "sharp";
 import { Server as SocketIOServer } from "socket.io";
 import { getMongoStatus } from "./config/db.js";
 import {
+  ADMIN_ROLES,
   AGREEMENT_TEMPLATE_SECTIONS,
   FESTIVAL_PRESETS,
   FIRST20_ALIAS_CODES,
@@ -21,6 +22,35 @@ import {
   store,
   verifyPassword
 } from "./store.js";
+import {
+  PARTNER_COOKIE_NAME,
+  ROLE_LABELS,
+  ROLE_PERMISSIONS,
+  applyPrivateNoStore,
+  attachAuditRequestContext,
+  createCsrfOriginGuard,
+  createEndpointRateLimiter,
+  csvEscapeFormulaSafe,
+  extractPartnerToken,
+  filterAdminOverviewForRole,
+  getAuditRequestContext,
+  hasPermission,
+  inferAuditMeta,
+  isOrderOwner,
+  isSafePlainId,
+  isSuperAdminRole,
+  isTicketOwner,
+  normalizePhoneKey,
+  recordSecurityEvent,
+  requirePermission,
+  sanitizeAuditValues,
+  sanitizeOrderForCustomer,
+  sanitizeOrderForSearch,
+  signPartnerToken,
+  toPublicCommunityUser,
+  verifyPartnerToken
+} from "./securityControl.js";
+import { getMlOptionsForItem, getMlPriceDelta } from "./menuPricing.js";
 import {
   adjustOrderOnReversal,
   registerChaiClubRoutes,
@@ -108,9 +138,11 @@ const PORT = Number(process.env.PORT) || (BACKEND_ONLY ? 4e3 : 3e3);
 const SESSION_COOKIE_NAME = "itn_session";
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
 function signToken(userId) {
+  const now = Date.now();
   const payload = {
     uid: userId,
-    exp: Date.now() + 30 * 24 * 60 * 60 * 1e3
+    iat: now,
+    exp: now + 30 * 24 * 60 * 60 * 1e3
   };
   const encoded = Buffer.from(JSON.stringify(payload), "utf-8").toString("base64url");
   const sig = crypto.createHmac("sha256", SESSION_SECRET).update(encoded).digest("base64url");
@@ -209,19 +241,29 @@ function issuePersistentSession(userId, meta = {}) {
 }
 function resolveUserFromToken(token) {
   if (!token || typeof token !== "string") return { user: null, recovered: false };
+  const tokenDigest = hashSessionToken(token);
+  const now = Date.now();
+  const activeSession = Array.isArray(store.db.sessions)
+    ? store.db.sessions.find((s) => s.tokenHash === tokenDigest && Number(s.expiresAt) > now)
+    : null;
   const payload = verifyToken(token);
   if (payload) {
+    // Enforce server-side session revocation (logout, device revoke, password change, account deactivation)
+    if (!activeSession) return { user: null, recovered: false };
     const found = store.db.users.find((u) => u.id === payload.uid);
-    if (found && !found.isBlocked) return { user: found, recovered: false };
-  } else if (Array.isArray(store.db.sessions)) {
-    const tokenDigest = hashSessionToken(token);
-    const sess = store.db.sessions.find(
-      (s) => s.tokenHash === tokenDigest && Number(s.expiresAt) > Date.now()
-    );
-    if (sess) {
-      const found = store.db.users.find((u) => u.id === sess.userId);
-      if (found && !found.isBlocked) return { user: found, recovered: true };
+    if (!found || found.isBlocked || found.isDeactivated) return { user: null, recovered: false };
+    if (found.passwordChangedAt && Number(payload.iat || 0) < new Date(found.passwordChangedAt).getTime()) {
+      return { user: null, recovered: false };
     }
+    return { user: found, recovered: false };
+  }
+  if (activeSession) {
+    const found = store.db.users.find((u) => u.id === activeSession.userId);
+    if (!found || found.isBlocked || found.isDeactivated) return { user: null, recovered: false };
+    if (found.passwordChangedAt && new Date(activeSession.createdAt || 0).getTime() < new Date(found.passwordChangedAt).getTime()) {
+      return { user: null, recovered: false };
+    }
+    return { user: found, recovered: true };
   }
   return { user: null, recovered: false };
 }
@@ -238,18 +280,38 @@ function attachUser(req, _res, next) {
   next();
 }
 function requireAuth(req, res, next) {
+  applyPrivateNoStore(res);
   if (!req.authUser) {
+    recordSecurityEvent(store, {
+      type: "UNAUTHENTICATED_ACCESS",
+      severity: "info",
+      ip: req.clientIp || req.ip,
+      path: req.originalUrl || req.path,
+      method: req.method,
+      details: "Authentication required"
+    });
     res.status(401).json({ error: "Authentication required. Please sign in." });
     return;
   }
   next();
 }
 function requireAdmin(req, res, next) {
+  applyPrivateNoStore(res);
   if (!req.authUser) {
     res.status(401).json({ error: "Admin authentication required." });
     return;
   }
   if (!isAdminRole(req.authUser.role)) {
+    recordSecurityEvent(store, {
+      type: "ADMIN_ACCESS_DENIED",
+      severity: "warning",
+      actorId: req.authUser.id,
+      actorRole: req.authUser.role,
+      ip: req.clientIp || req.ip,
+      path: req.originalUrl || req.path,
+      method: req.method,
+      details: "Non-admin attempted admin endpoint"
+    });
     res.status(403).json({ error: "Forbidden: DB-verified admin or staff role required." });
     return;
   }
@@ -257,6 +319,79 @@ function requireAdmin(req, res, next) {
     res.status(503).json({ error: "Database is waking up. Please wait 2 seconds and try again." });
     return;
   }
+  next();
+}
+const requirePerm = (perm) => requirePermission(perm, { store, isAdminRole, recordAudit });
+function emitPrivateUserEvent(io, userId, eventName, payload) {
+  if (!io || !userId) return;
+  io.to(`user:${userId}`).to("admin").emit(eventName, payload);
+}
+function emitPrivateTicketEvent(io, eventName, ticket, extraPayload = {}) {
+  if (!io || !ticket) return;
+  let target = io.to("admin").to(`ticket:${ticket.id}`);
+  if (ticket.userId) target = target.to(`user:${ticket.userId}`);
+  target.emit(eventName, { ...extraPayload, ticket });
+}
+function emitPartnersUpdate(io) {
+  if (!io) return;
+  io.to("admin").emit("delivery:partners_updated", { partners: store.db.deliveryPartners });
+  for (const p of store.db.deliveryPartners || []) {
+    if (p?.id) io.to(`partner:${p.id}`).emit("delivery:partners_updated", { partner: p });
+  }
+}
+function setPartnerSessionCookie(res, token) {
+  const isSecureCrossSite = isHttpsSession(res);
+  const attrs = [
+    `${PARTNER_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    "Path=/",
+    "HttpOnly",
+    "Max-Age=604800",
+    isSecureCrossSite ? "SameSite=None; Secure; Partitioned" : "SameSite=Lax"
+  ];
+  res.append("Set-Cookie", attrs.join("; "));
+}
+function requireDeliveryPartnerOrAdmin(req, res, next) {
+  applyPrivateNoStore(res);
+  if (req.authUser && isAdminRole(req.authUser.role) && hasPermission(req.authUser.role, "delivery:manage")) {
+    req.deliveryIsAdmin = true;
+    next();
+    return;
+  }
+  const pToken = extractPartnerToken(req);
+  const verified = verifyPartnerToken(pToken, SESSION_SECRET);
+  if (!verified) {
+    recordSecurityEvent(store, {
+      type: "DELIVERY_UNAUTHENTICATED",
+      severity: "warning",
+      ip: req.clientIp || req.ip,
+      path: req.originalUrl || req.path,
+      method: req.method,
+      details: "Missing or invalid delivery partner session"
+    });
+    res.status(401).json({ error: "Delivery partner authentication required. Please sign in again." });
+    return;
+  }
+  const requestedPartnerId = req.params.id || req.body?.partnerId;
+  if (requestedPartnerId && requestedPartnerId !== verified.pid) {
+    recordSecurityEvent(store, {
+      type: "DELIVERY_IDOR_BLOCKED",
+      severity: "high",
+      actorId: verified.pid,
+      actorRole: "delivery_partner",
+      ip: req.clientIp || req.ip,
+      path: req.originalUrl || req.path,
+      method: req.method,
+      details: `Partner attempted to access partnerId=${requestedPartnerId}`
+    });
+    res.status(403).json({ error: "Forbidden: You can only access your own delivery account." });
+    return;
+  }
+  const partner = store.db.deliveryPartners.find((p) => p.id === verified.pid);
+  if (!partner) {
+    res.status(401).json({ error: "Delivery partner account not found." });
+    return;
+  }
+  req.authPartner = partner;
   next();
 }
 async function commitAdminSave(res, collections) {
@@ -270,27 +405,65 @@ async function commitAdminSave(res, collections) {
   }
   return true;
 }
-function recordAudit(actor, action, target, details) {
-  if (!Array.isArray(store.db.auditLogs)) store.db.auditLogs = [];
-  const prevHash = store.db.auditLogs[0]?.hash || "GENESIS";
-  const entry = {
-    id: `aud_${crypto.randomUUID().slice(0, 8)}`,
-    actorId: actor?.id,
-    actorName: actor?.fullName || "System",
-    actorRole: actor?.role || "system",
-    action,
-    target,
-    timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-    details,
-    prevHash
-  };
-  entry.hash = computeAuditHash(entry);
-  store.db.auditLogs.unshift(entry);
-  if (store.db.auditLogs.length > 500) {
-    store.db.auditLogs = store.db.auditLogs.slice(0, 500);
+function recordAudit(actor, action, target, details, meta = {}) {
+  try {
+    if (!Array.isArray(store.db.auditLogs)) store.db.auditLogs = [];
+    const ctx = getAuditRequestContext();
+    const inferred = inferAuditMeta(action, meta);
+    const prevHash = store.db.auditLogs[0]?.hash || "GENESIS";
+    const actorAdminId = actor?.id ? String(actor.id) : null;
+    const actorNameSnapshot = String(actor?.fullName || actor?.name || (actorAdminId ? "User" : "System"));
+    const actorRoleSnapshot = String(actor?.role || "system");
+    const safeTarget = String(meta.resourceId || target || "system").slice(0, 140);
+    const safeDetails = sanitizeAuditValues(String(details || ""));
+    const entry = {
+      id: `aud_${crypto.randomUUID().slice(0, 8)}`,
+      // Canonical rich AuditLog fields
+      actorAdminId,
+      actorNameSnapshot,
+      actorRoleSnapshot,
+      action: String(action || "ADMIN_ACTION"),
+      category: inferred.category,
+      resourceType: meta.resourceType || inferred.resourceType,
+      resourceId: safeTarget,
+      targetUserId: meta.targetUserId ? String(meta.targetUserId) : null,
+      description: safeDetails,
+      oldValues: meta.oldValues !== undefined ? sanitizeAuditValues(meta.oldValues) : null,
+      newValues: meta.newValues !== undefined ? sanitizeAuditValues(meta.newValues) : null,
+      ipAddress: meta.ipAddress || ctx.ipAddress || "unknown",
+      userAgent: String(meta.userAgent || ctx.userAgent || "").slice(0, 220),
+      requestId: meta.requestId || ctx.requestId || null,
+      result: inferred.result,
+      severity: inferred.severity,
+      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+      // Legacy aliases preserved for backward compatibility
+      actorId: actorAdminId,
+      actorName: actorNameSnapshot,
+      actorRole: actorRoleSnapshot,
+      target: safeTarget,
+      details: safeDetails,
+      prevHash
+    };
+    entry.hash = computeAuditHash(entry);
+    store.db.auditLogs.unshift(entry);
+    if (store.db.auditLogs.length > 1500) {
+      store.db.auditLogs = store.db.auditLogs.slice(0, 1500);
+    }
+    publishStreamEvent("audit", {
+      id: entry.id,
+      action: entry.action,
+      category: entry.category,
+      severity: entry.severity,
+      result: entry.result,
+      target: safeTarget,
+      actorName: actorNameSnapshot,
+      timestamp: entry.timestamp
+    });
+    invalidateSingleFlightCache("report:");
+    return entry;
+  } catch {
+    return null;
   }
-  publishStreamEvent("audit", { id: entry.id, action, target, actorName: entry.actorName, timestamp: entry.timestamp });
-  invalidateSingleFlightCache("report:");
 }
 function createNotification(userId, title, body, route, opts = {}) {
   return notifyUser(
@@ -321,7 +494,7 @@ function recordActivity(io, actor, area, action, summary) {
     store.db.activities = store.db.activities.slice(0, 400);
   }
   if (io) {
-    io.emit("activity:logged", { activity: entry });
+    io.to("admin").emit("activity:logged", { activity: entry });
   }
 }
 function isSuspiciousPhone(cleanPhone) {
@@ -406,12 +579,12 @@ function creditWallet(user, coins, reason, io, allowNegative = false) {
     at: (/* @__PURE__ */ new Date()).toISOString()
   });
   if (io) {
-    io.emit("wallet:updated", {
+    emitPrivateUserEvent(io, user.id, "wallet:updated", {
       userId: user.id,
       walletCoins: user.walletCoins,
       walletHistory: user.walletHistory
     });
-    io.emit("user:updated", { user: sanitizeUser(user) });
+    emitPrivateUserEvent(io, user.id, "user:updated", { user: sanitizeUser(user) });
   }
 }
 function normalizePromoPhone(phone) {
@@ -711,7 +884,7 @@ async function startServer() {
         res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
         res.setHeader(
           "Access-Control-Allow-Headers",
-          "Content-Type,Authorization,Accept,X-Requested-With,X-Request-Id,X-Admin-Gateway-Key,Last-Event-ID,Idempotency-Key"
+          "Content-Type,Authorization,Accept,X-Requested-With,X-Request-Id,X-Admin-Gateway-Key,X-Partner-Token,Last-Event-ID,Idempotency-Key"
         );
         res.setHeader(
           "Access-Control-Expose-Headers",
@@ -784,6 +957,10 @@ async function startServer() {
     maxRequests: Math.max(10, Number(process.env.RATE_LIMIT_AUTH_PER_MIN) || 30),
     keyPrefix: "auth"
   });
+  const sensitiveSearchLimiter = createEndpointRateLimiter({ name: "search", maxRequests: 30, windowMs: 60_000, store });
+  const resetPasswordLimiter = createEndpointRateLimiter({ name: "reset_pw", maxRequests: 8, windowMs: 15 * 60_000, store });
+  const supportCreateLimiter = createEndpointRateLimiter({ name: "support_create", maxRequests: 12, windowMs: 10 * 60_000, store });
+  const couponCheckLimiter = createEndpointRateLimiter({ name: "coupon_check", maxRequests: 25, windowMs: 60_000, store });
   app.use("/api/auth", authRateLimiter);
   app.use("/api", (req, res, next) => {
     if (req.path === "/health" || req.path === "/ready" || req.path.startsWith("/media/")) {
@@ -792,6 +969,8 @@ async function startServer() {
     }
     apiRateLimiter(req, res, next);
   });
+  app.use("/api", attachAuditRequestContext);
+  app.use("/api", createCsrfOriginGuard({ isOriginAllowed, sessionCookieName: SESSION_COOKIE_NAME, store }));
   let lastApiBaseUrl = process.env.RENDER_EXTERNAL_URL ? process.env.RENDER_EXTERNAL_URL.replace(/\/+$/, "") : "";
   const getMediaBaseUrl = (req) => {
     if (req) {
@@ -821,11 +1000,15 @@ async function startServer() {
   };
   const toClientMenuItem = (item, baseUrl) => {
     if (!item) return item;
-    if (isDataUri(item.imageUrl)) {
-      const v = mediaVersionTag(item.imageUrl);
-      return { ...item, imageUrl: `${baseUrl}/api/media/menu/${encodeURIComponent(item.id)}?v=${v}` };
-    }
-    return item;
+    const mlOptions = getMlOptionsForItem(item);
+    const imageUrl = isDataUri(item.imageUrl)
+      ? `${baseUrl}/api/media/menu/${encodeURIComponent(item.id)}?v=${mediaVersionTag(item.imageUrl)}`
+      : item.imageUrl;
+    return {
+      ...item,
+      imageUrl,
+      mlOptions
+    };
   };
   const toClientTrack = (track, baseUrl) => {
     if (!track) return track;
@@ -1099,15 +1282,15 @@ async function startServer() {
   });
 
   // Admin: Tamper-proof audit verification, SSE stream, materialized report, archival, signed export, bulk menu
-  app.get("/api/admin/audit/verify", requireAuth, requireAdmin, (_req, res) => {
+  app.get("/api/admin/audit/verify", requirePerm("security:read"), (_req, res) => {
     res.json(verifyAuditChain(store.db.auditLogs || []));
   });
 
-  app.get("/api/admin/events/stream", requireAuth, requireAdmin, (req, res) => {
+  app.get("/api/admin/events/stream", requirePerm("overview:read"), (req, res) => {
     attachSseClient(req, res);
   });
 
-  app.get("/api/admin/reports/materialized", requireAuth, requireAdmin, async (_req, res) => {
+  app.get("/api/admin/reports/materialized", requirePerm("analytics:read"), async (_req, res) => {
     const report = await singleFlightCache("report:overview", 15_000, () => {
       const orders = store.db.orders || [];
       const delivered = orders.filter((o) => o.status === "Delivered");
@@ -1136,7 +1319,7 @@ async function startServer() {
     res.json({ report, cacheStats });
   });
 
-  app.post("/api/admin/system/archive", requireAuth, requireAdmin, (req, res) => {
+  app.post("/api/admin/system/archive", requirePerm("security:read"), (req, res) => {
     const cutoffDays = Math.max(7, Math.min(365, Number(req.body?.daysOld) || 30));
     const cutoffMs = Date.now() - cutoffDays * 24 * 60 * 60 * 1000;
     if (!store.db.archivedRecords || typeof store.db.archivedRecords !== "object") {
@@ -1184,7 +1367,7 @@ async function startServer() {
     });
   });
 
-  app.post("/api/admin/system/signed-export", requireAuth, requireAdmin, (req, res) => {
+  app.post("/api/admin/system/signed-export", requirePerm("finance:manage"), (req, res) => {
     const rawKind = String(req.body?.kind || "orders").toLowerCase();
     const kind = ["orders", "audit", "menu"].includes(rawKind) ? rawKind : "orders";
     const ttlSeconds = Math.max(60, Math.min(3600, Number(req.body?.ttlSeconds) || 300));
@@ -1195,7 +1378,7 @@ async function startServer() {
     res.json({ ok: true, kind, url, expiresAt: token.expiresAt, ttlSeconds });
   });
 
-  app.post("/api/admin/menu/bulk-availability", requireAuth, requireAdmin, async (req, res) => {
+  app.post("/api/admin/menu/bulk-availability", requirePerm("menu:manage"), async (req, res) => {
     const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
     const isAvailable = Boolean(req.body?.isAvailable);
     if (ids.length === 0) {
@@ -1218,7 +1401,7 @@ async function startServer() {
     res.json({ ok: true, updated, isAvailable });
   });
 
-  app.get("/api/admin/system/production-status", requireAuth, requireAdmin, (_req, res) => {
+  app.get("/api/admin/system/production-status", requirePerm("security:read"), (_req, res) => {
     const auditVerification = verifyAuditChain(store.db.auditLogs || []);
     const sampleEncrypted = encryptField("ok");
     res.json({
@@ -1345,11 +1528,26 @@ async function startServer() {
         socket.join("admin");
       }
     });
-    socket.on("join:partner", (partnerId) => {
-      if (partnerId) socket.join(`partner:${partnerId}`);
+    socket.on("join:partner", (payload) => {
+      const partnerId = typeof payload === "string" ? payload : payload?.partnerId;
+      const partnerToken = typeof payload === "object" ? payload?.token : "";
+      const verified = verifyPartnerToken(partnerToken, SESSION_SECRET);
+      if (socket.data.isAdmin && partnerId) {
+        socket.join(`partner:${partnerId}`);
+      } else if (verified && (!partnerId || verified.pid === partnerId)) {
+        socket.join(`partner:${verified.pid}`);
+      }
     });
-    socket.on("join:ticket", (ticketId) => {
-      if (ticketId) socket.join(`ticket:${ticketId}`);
+    socket.on("join:ticket", (payload) => {
+      const ticketId = typeof payload === "string" ? payload : payload?.ticketId;
+      const phone = typeof payload === "object" ? payload?.phone : "";
+      if (!ticketId) return;
+      const ticket = store.db.supportTickets.find((t) => t.id === ticketId);
+      if (!ticket) return;
+      const user = resolveSocketUser(socket, typeof payload === "object" ? payload?.token : "") || socketUser;
+      if ((user && isAdminRole(user.role)) || isTicketOwner(ticket, user, phone)) {
+        socket.join(`ticket:${ticket.id}`);
+      }
     });
   });
   const ORDER_HOT_COLLECTIONS = ["orders", "auditLogs", "notifications", "activities", "users", "deliveryPartners"];
@@ -1366,7 +1564,17 @@ async function startServer() {
   registerIppRoutes(app, io, { requireAuth, requireAdmin, recordAudit });
   registerVisitorRoutes(app, io, { requireAuth, requireAdmin });
   const emitOrdersUpdated = (orderId) => {
-    io.emit("orders:updated", { at: Date.now(), ...(orderId ? { orderId } : {}) });
+    const at = Date.now();
+    const payload = { at, ...(orderId ? { orderId } : {}) };
+    if (orderId) {
+      const order = store.db.orders.find((o) => o.id === orderId);
+      let targets = io.to("admin");
+      if (order?.userId) targets = targets.to(`user:${order.userId}`);
+      if (order?.deliveryPartnerId) targets = targets.to(`partner:${order.deliveryPartnerId}`);
+      targets.emit("orders:updated", payload);
+      return;
+    }
+    io.to("admin").emit("orders:updated", payload);
   };
   const enrichOrderWithPartner = (order) => {
     if (!order) return order;
@@ -1691,7 +1899,7 @@ async function startServer() {
     }
   };
 
-  app.get("/api/admin/cloudinary/status", requireAuth, requireAdmin, (_req, res) => {
+  app.get("/api/admin/cloudinary/status", requirePerm("store:manage"), (_req, res) => {
     res.json({
       ...getCloudinaryPublicStatus(),
       migrationRunning: cloudinaryMigrationRunning,
@@ -1699,7 +1907,7 @@ async function startServer() {
     });
   });
 
-  app.post("/api/admin/cloudinary/migrate-all", requireAuth, requireAdmin, async (_req, res) => {
+  app.post("/api/admin/cloudinary/migrate-all", requirePerm("store:manage"), async (_req, res) => {
     if (!isCloudinaryConfigured()) {
       res.status(503).json({
         error: "Cloudinary keys backend par set nahi hain. Render env vars me CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, aur CLOUDINARY_API_SECRET (ya CLOUDINARY_URL) add karke redeploy karein."
@@ -1710,7 +1918,7 @@ async function startServer() {
     res.status(result.ok ? 200 : 409).json(result);
   });
 
-  app.post("/api/admin/cloudinary/upload-logo", requireAuth, requireAdmin, async (_req, res) => {
+  app.post("/api/admin/cloudinary/upload-logo", requirePerm("store:manage"), async (_req, res) => {
     if (!isCloudinaryConfigured()) {
       res.status(503).json({
         error: "Cloudinary env vars not configured yet. Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET."
@@ -2186,7 +2394,7 @@ async function startServer() {
     }
     recordActivity(io, user, "auth", "EMAIL_VERIFIED", `${user.email} verified via Email OTP`);
     store.save();
-    io.emit("user:updated", { user: sanitizeUser(user) });
+    emitPrivateUserEvent(io, user.id, "user:updated", { user: sanitizeUser(user) });
 
     res.json({
       verified: true,
@@ -2222,6 +2430,13 @@ async function startServer() {
     const user = findUserForEmailOtp(rawId);
     if (!user || !verifyPassword(String(password), user.passwordHash, user.salt)) {
       const failState = recordFailedLogin(rawId, clientIp);
+      recordAudit(
+        user ? { id: user.id, fullName: user.fullName, role: user.role } : { id: null, fullName: "Unknown", role: "anonymous" },
+        failState.locked ? "LOGIN_LOCKOUT" : "ADMIN_LOGIN_FAILED",
+        rawId.slice(0, 60),
+        failState.locked ? "Repeated failed sign-in attempts triggered 15m lockout" : "Invalid credentials provided during sign-in",
+        { category: "SECURITY", resourceType: "auth", result: "FAILED", severity: failState.locked ? "CRITICAL" : "WARNING" }
+      );
       if (failState.locked) {
         res.setHeader("Retry-After", "900");
         res.status(429).json({
@@ -2235,6 +2450,12 @@ async function startServer() {
     }
     clearFailedLogins(rawId, clientIp);
     if (user.isBlocked) {
+      recordAudit(user, "LOGIN_BLOCKED_ACCOUNT", user.id, "Blocked account attempted to sign in", {
+        category: "SECURITY",
+        resourceType: "auth",
+        result: "DENIED",
+        severity: "WARNING"
+      });
       res.status(403).json({ error: "This account has been blocked by the Admin team." });
       return;
     }
@@ -2267,32 +2488,71 @@ async function startServer() {
     });
     setSessionCookie(res, token);
     recordActivity(io, user, "auth", "USER_LOGIN", `${user.email} signed in`);
+    if (isAdminRole(user.role)) {
+      recordAudit(user, "ADMIN_LOGIN", user.id, `Admin session created (${user.role})`, {
+        category: "SECURITY",
+        resourceType: "auth",
+        result: "SUCCESS",
+        severity: "INFO"
+      });
+    }
     store.save();
     res.json({ user: sanitizeUser(user), token });
   });
   app.post("/api/auth/logout", (req, res) => {
     const token = extractToken(req);
+    const actingUser = req.authUser || null;
     if (token && Array.isArray(store.db.sessions)) {
       const digest = hashSessionToken(token);
       store.db.sessions = store.db.sessions.filter((s) => s.tokenHash !== digest);
+      if (actingUser && isAdminRole(actingUser.role)) {
+        recordAudit(actingUser, "ADMIN_LOGOUT", actingUser.id, `Admin session signed out (${actingUser.role})`, {
+          category: "SECURITY",
+          resourceType: "auth",
+          result: "SUCCESS",
+          severity: "INFO"
+        });
+      }
       store.save();
     }
     clearSessionCookie(res);
     res.json({ ok: true });
   });
-  app.post("/api/auth/reset-password", (req, res) => {
+  app.post("/api/auth/reset-password", resetPasswordLimiter, (req, res) => {
+    applyPrivateNoStore(res);
     const { identifier, phone, newPassword } = req.body || {};
     const rawId = String(identifier || "").trim().toLowerCase();
-    const cleanPhone = String(phone || "").replace(/\D/g, "");
+    const cleanPhone = normalizePhoneKey(phone);
+    const clientIp = req.clientIp || req.ip || "unknown";
+    const lockout = checkLoginLockout(`reset:${rawId}`, clientIp);
+    if (lockout.locked) {
+      res.setHeader("Retry-After", String(lockout.retryAfterSeconds));
+      res.status(429).json({
+        error: "Too many password reset attempts. Please try again later.",
+        retryAfterSeconds: lockout.retryAfterSeconds
+      });
+      return;
+    }
     if (!rawId || cleanPhone.length < 10 || !newPassword || String(newPassword).length < 6) {
       res.status(400).json({ error: "Provide your email/@chuskify.live ID, registered phone, and a 6+ char password (12+ chars recommended)." });
       return;
     }
     const user = findUserForEmailOtp(rawId);
-    if (!user || user.phone !== cleanPhone) {
+    if (!user || normalizePhoneKey(user.phone) !== cleanPhone) {
+      recordFailedLogin(`reset:${rawId}`, clientIp);
+      recordSecurityEvent(store, {
+        type: "PASSWORD_RESET_FAILED",
+        severity: "warning",
+        ip: clientIp,
+        path: req.originalUrl,
+        method: req.method,
+        details: "Mismatched credentials during password reset"
+      });
+      // Safe generic error prevents account enumeration
       res.status(401).json({ error: "Unable to verify those account details. Please check your ID and phone number." });
       return;
     }
+    clearFailedLogins(`reset:${rawId}`, clientIp);
     const creds = hashPassword(String(newPassword));
     user.passwordHash = creds.passwordHash;
     user.salt = creds.salt;
@@ -2382,9 +2642,140 @@ async function startServer() {
     store.save();
     res.json({ user: sanitizeUser(user) });
   });
+  // Customer-only password change (rotates current session & revokes all other devices)
+  app.post("/api/users/me/change-password", requireAuth, (req, res) => {
+    const user = req.authUser;
+    const { currentPassword, newPassword } = req.body || {};
+    if (!currentPassword || !newPassword || String(newPassword).length < 6) {
+      res.status(400).json({ error: "Current password and a 6+ character new password are required." });
+      return;
+    }
+    if (!verifyPassword(String(currentPassword), user.passwordHash, user.salt)) {
+      recordSecurityEvent(store, {
+        type: "PASSWORD_CHANGE_FAILED",
+        severity: "warning",
+        actorId: user.id,
+        actorRole: user.role,
+        ip: req.clientIp || req.ip,
+        path: req.originalUrl,
+        method: req.method,
+        details: "Wrong current password supplied"
+      });
+      res.status(401).json({ error: "Current password is incorrect." });
+      return;
+    }
+    const creds = hashPassword(String(newPassword));
+    user.passwordHash = creds.passwordHash;
+    user.salt = creds.salt;
+    user.passwordChangedAt = new Date().toISOString();
+    const oldCount = Array.isArray(store.db.sessions) ? store.db.sessions.length : 0;
+    store.db.sessions = (store.db.sessions || []).filter((s) => s.userId !== user.id);
+    const revokedSessions = oldCount - store.db.sessions.length;
+    const newToken = issuePersistentSession(user.id, {
+      userAgent: req.headers["user-agent"],
+      ip: req.clientIp || req.ip
+    });
+    setSessionCookie(res, newToken);
+    recordAudit(user, "PASSWORD_CHANGED", user.id, `Password changed (${revokedSessions} old sessions revoked)`);
+    recordActivity(io, user, "auth", "PASSWORD_CHANGED", `${user.email} updated password`);
+    store.save();
+    res.json({ ok: true, token: newToken, revokedSessions, user: sanitizeUser(user) });
+  });
+
+  // Strict per-user saved delivery addresses
+  app.get("/api/users/me/addresses", requireAuth, (req, res) => {
+    const addresses = Array.isArray(req.authUser.savedAddresses) ? req.authUser.savedAddresses : [];
+    res.json({ addresses });
+  });
+  app.post("/api/users/me/addresses", requireAuth, (req, res) => {
+    const { label = "Home", area, address, landmark = "" } = req.body || {};
+    if (!area || !address || String(address).trim().length < 6) {
+      res.status(400).json({ error: "Area and full delivery address are required." });
+      return;
+    }
+    if (!Array.isArray(req.authUser.savedAddresses)) req.authUser.savedAddresses = [];
+    if (req.authUser.savedAddresses.length >= 10) {
+      res.status(400).json({ error: "Maximum 10 saved addresses allowed." });
+      return;
+    }
+    const entry = {
+      id: `addr_${crypto.randomUUID().slice(0, 8)}`,
+      label: String(label).trim().slice(0, 32) || "Home",
+      area: String(area).trim().slice(0, 80),
+      address: String(address).trim().slice(0, 300),
+      landmark: String(landmark).trim().slice(0, 120),
+      createdAt: new Date().toISOString()
+    };
+    req.authUser.savedAddresses.unshift(entry);
+    store.save({ collections: ["users"] });
+    res.status(201).json({ address: entry, addresses: req.authUser.savedAddresses });
+  });
+  app.delete("/api/users/me/addresses/:id", requireAuth, (req, res) => {
+    const targetId = String(req.params.id || "");
+    const existing = Array.isArray(req.authUser.savedAddresses) ? req.authUser.savedAddresses : [];
+    const next = existing.filter((a) => a.id !== targetId);
+    if (next.length === existing.length) {
+      res.status(404).json({ error: "Address not found." });
+      return;
+    }
+    req.authUser.savedAddresses = next;
+    store.save({ collections: ["users"] });
+    res.json({ ok: true, addresses: next });
+  });
+
+  // Strict per-user personal data export (GDPR/privacy compliance)
+  app.get("/api/users/me/export", requireAuth, (req, res) => {
+    const me = req.authUser;
+    const exportPayload = {
+      exportedAt: new Date().toISOString(),
+      profile: sanitizeUser(me),
+      savedAddresses: Array.isArray(me.savedAddresses) ? me.savedAddresses : [],
+      orders: store.db.orders.filter((o) => isOrderOwner(o, me)).map(sanitizeOrderForCustomer),
+      walletHistory: Array.isArray(me.walletHistory) ? me.walletHistory : [],
+      referrals: store.db.referrals.filter((r) => r.referrerUserId === me.id),
+      notifications: (store.db.notifications || []).filter((n) => n.userId === me.id),
+      supportTickets: store.db.supportTickets.filter((t) => isTicketOwner(t, me, "")),
+      activeSessions: (store.db.sessions || [])
+        .filter((s) => s.userId === me.id && Number(s.expiresAt) > Date.now())
+        .map((s) => ({
+          id: s.id,
+          deviceLabel: s.deviceLabel,
+          ipPrefix: s.ipPrefix,
+          createdAt: s.createdAt,
+          lastSeenAt: s.lastSeenAt
+        }))
+    };
+    recordAudit(me, "PERSONAL_DATA_EXPORTED", me.id, "Customer exported own personal data");
+    res.setHeader("Content-Disposition", `attachment; filename="chuskify-my-data-${me.username || "account"}.json"`);
+    res.json(exportPayload);
+  });
+
+  // Customer self-service account deactivation & full session revocation
+  app.post("/api/users/me/deactivate", requireAuth, (req, res) => {
+    const me = req.authUser;
+    const { password, reason = "User requested account deactivation" } = req.body || {};
+    if (!password || !verifyPassword(String(password), me.passwordHash, me.salt)) {
+      res.status(401).json({ error: "Please confirm your current password to deactivate your account." });
+      return;
+    }
+    me.isDeactivated = true;
+    me.deactivatedAt = new Date().toISOString();
+    me.deactivationReason = String(reason).trim().slice(0, 200);
+    store.db.sessions = (store.db.sessions || []).filter((s) => s.userId !== me.id);
+    clearSessionCookie(res);
+    recordAudit(me, "ACCOUNT_DEACTIVATED", me.id, me.deactivationReason);
+    recordActivity(io, me, "auth", "ACCOUNT_DEACTIVATED", "Customer deactivated their own account");
+    store.save();
+    res.json({ ok: true, message: "Your account has been deactivated and all active sessions signed out." });
+  });
+
+  // Field-level sanitized public member directory (NO phone, email, wallet, addresses, loyalty card, or penalties)
   app.get("/api/users", (req, res) => {
     const blocked = new Set(req.authUser?.blockedIds || []);
-    const list = store.db.users.filter((u) => !blocked.has(u.id)).map((u) => sanitizeUser(u));
+    const list = store.db.users
+      .filter((u) => !blocked.has(u.id) && !u.isDeactivated)
+      .map((u) => toPublicCommunityUser(u))
+      .filter(Boolean);
     res.json({ users: list });
   });
   app.post("/api/users/:id/follow", requireAuth, (req, res) => {
@@ -2397,7 +2788,7 @@ async function startServer() {
     const idx = me.followingIds.indexOf(targetId);
     if (idx === -1) {
       me.followingIds.push(targetId);
-      createNotification(targetId, "New follower", `${me.fullName} (${me.email}) started following you.`, "/community?tab=people");
+      createNotification(targetId, "New follower", `${me.fullName} started following you.`, "/community?tab=people");
     } else {
       me.followingIds.splice(idx, 1);
     }
@@ -2422,17 +2813,55 @@ async function startServer() {
     if (req.params.id === me.id) return void res.status(400).json({ error: "Cannot block yourself." });
     if (!me.blockedIds.includes(req.params.id)) me.blockedIds.push(req.params.id);
     const target = store.db.users.find((u) => u.id === req.params.id);
-    recordActivity(io, me, "charcha", "USER_BLOCKED_MEMBER", `Blocked ${target?.email || req.params.id}`);
+    recordActivity(io, me, "charcha", "USER_BLOCKED_MEMBER", `Blocked ${target?.username || req.params.id}`);
     store.save();
-    io.emit("user:updated", { user: sanitizeUser(me) });
+    emitPrivateUserEvent(io, me.id, "user:updated", { user: sanitizeUser(me) });
     res.json({ user: sanitizeUser(me) });
   });
   app.post("/api/users/:id/unblock", requireAuth, (req, res) => {
     const me = req.authUser;
     me.blockedIds = me.blockedIds.filter((id) => id !== req.params.id);
     store.save();
-    io.emit("user:updated", { user: sanitizeUser(me) });
+    emitPrivateUserEvent(io, me.id, "user:updated", { user: sanitizeUser(me) });
     res.json({ user: sanitizeUser(me) });
+  });
+  app.get("/api/menu", (req, res) => {
+    const baseUrl = getMediaBaseUrl(req);
+    const category = typeof req.query.category === "string" ? req.query.category.trim().toLowerCase() : "";
+    const q = typeof req.query.q === "string" ? req.query.q.trim().toLowerCase() : "";
+    const sort = typeof req.query.sort === "string" ? req.query.sort.trim().toLowerCase() : "";
+    let items = store.db.menuItems.map((m) => toClientMenuItem(m, baseUrl));
+    if (category && category !== "all") {
+      items = items.filter((m) => String(m.category || "").toLowerCase() === category);
+    }
+    if (q) {
+      items = items.filter((m) =>
+        `${m.name || ""} ${m.description || ""} ${m.category || ""} ${(m.tags || []).join(" ")}`
+          .toLowerCase()
+          .includes(q)
+      );
+    }
+    if (sort === "low") {
+      items = [...items].sort((a, b) => (Number(a.price) || 0) - (Number(b.price) || 0));
+    } else if (sort === "high") {
+      items = [...items].sort((a, b) => (Number(b.price) || 0) - (Number(a.price) || 0));
+    }
+    const payload = {
+      menuItems: items,
+      total: items.length,
+      mlSizes: ["100ml", "250ml", "500ml"],
+      updatedAt: store.db.storeSettings?.updatedAt || null
+    };
+    const body = JSON.stringify(payload);
+    const etag = `"${crypto.createHash("sha1").update(body).digest("hex")}"`;
+    res.setHeader("ETag", etag);
+    res.setHeader("Cache-Control", "public, max-age=15, stale-while-revalidate=60");
+    res.setHeader("X-Served-By", INSTANCE_ID);
+    if (req.headers["if-none-match"] === etag) {
+      res.status(304).end();
+      return;
+    }
+    res.type("application/json").send(body);
   });
   app.get("/api/bootstrap", (req, res) => {
     const viewerId = req.authUser?.id;
@@ -2484,7 +2913,7 @@ async function startServer() {
       userStats: getLiveUserStats()
     });
   });
-  app.post("/api/coupons/validate", (req, res) => {
+  app.post("/api/coupons/validate", couponCheckLimiter, (req, res) => {
     const { code, items = [], subtotal = 0, phone, usingWalletCoins = false } = req.body || {};
     if (Boolean(usingWalletCoins)) {
       res.status(400).json({ error: "Wallet coins and coupon codes cannot be used together. Uncheck Wallet Coins to apply a coupon." });
@@ -2536,17 +2965,108 @@ async function startServer() {
       referrals: myReferrals
     });
   });
-  app.get("/api/orders/mine", requireAuth, (req, res) => {
+  app.get("/api/orders/mine", requireAuth, sensitiveSearchLimiter, (req, res) => {
     const me = req.authUser;
-    const myPhone = String(me.phone || "").replace(/\D/g, "");
+    // Never trust userId or phone query params sent by frontend — always scope strictly by authenticated session!
+    if ((req.query.userId && req.query.userId !== me.id) || (req.query.phone && normalizePhoneKey(req.query.phone) !== normalizePhoneKey(me.phone))) {
+      recordSecurityEvent(store, {
+        type: "ORDER_PARAM_TAMPERING",
+        severity: "warning",
+        actorId: me.id,
+        actorRole: me.role,
+        ip: req.clientIp || req.ip,
+        path: req.originalUrl,
+        method: req.method,
+        details: "Ignored foreign userId/phone parameter on /api/orders/mine"
+      });
+    }
     const orderNumberQuery = String(req.query.orderNumber || "").trim().toUpperCase();
     let userOrders = store.db.orders
-      .filter((o) => o.userId === me.id || (!o.userId && myPhone.length >= 10 && String(o.customerPhone || "").replace(/\D/g, "") === myPhone))
+      .filter((o) => isOrderOwner(o, me))
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
     if (orderNumberQuery) {
-      userOrders = userOrders.filter((o) => o.orderNumber.toUpperCase().includes(orderNumberQuery));
+      userOrders = userOrders.filter((o) => String(o.orderNumber || "").toUpperCase().includes(orderNumberQuery));
     }
-    res.json({ orders: userOrders.map(enrichOrderWithPartner) });
+    res.json({ orders: userOrders.map((o) => sanitizeOrderForCustomer(enrichOrderWithPartner(o))) });
+  });
+
+  // Strict single-order & invoice endpoints with object-level ownership enforcement (prevents IDOR)
+  app.get("/api/orders/:id", requireAuth, (req, res) => {
+    if (!isSafePlainId(req.params.id)) {
+      res.status(400).json({ error: "Invalid order ID." });
+      return;
+    }
+    const order = store.db.orders.find((o) => o.id === req.params.id || o.orderNumber === req.params.id);
+    if (!order) {
+      res.status(404).json({ error: "Order not found." });
+      return;
+    }
+    const canReadAsStaff = isAdminRole(req.authUser.role) && hasPermission(req.authUser.role, "orders:read");
+    if (!isOrderOwner(order, req.authUser) && !canReadAsStaff) {
+      recordSecurityEvent(store, {
+        type: "IDOR_ORDER_BLOCKED",
+        severity: "high",
+        actorId: req.authUser.id,
+        actorRole: req.authUser.role,
+        ip: req.clientIp || req.ip,
+        path: req.originalUrl,
+        method: req.method,
+        details: `Blocked access to order ${order.id}`
+      });
+      res.status(403).json({ error: "Forbidden: You can only view your own orders." });
+      return;
+    }
+    res.json({
+      order: canReadAsStaff
+        ? sanitizeOrderForSearch(enrichOrderWithPartner(order), req.authUser.role)
+        : sanitizeOrderForCustomer(enrichOrderWithPartner(order))
+    });
+  });
+
+  app.get("/api/orders/:id/invoice", requireAuth, (req, res) => {
+    if (!isSafePlainId(req.params.id)) {
+      res.status(400).json({ error: "Invalid order ID." });
+      return;
+    }
+    const order = store.db.orders.find((o) => o.id === req.params.id || o.orderNumber === req.params.id);
+    if (!order) {
+      res.status(404).json({ error: "Invoice not found." });
+      return;
+    }
+    const canReadAsStaff = isAdminRole(req.authUser.role) && hasPermission(req.authUser.role, "orders:read");
+    if (!isOrderOwner(order, req.authUser) && !canReadAsStaff) {
+      recordSecurityEvent(store, {
+        type: "IDOR_INVOICE_BLOCKED",
+        severity: "high",
+        actorId: req.authUser.id,
+        actorRole: req.authUser.role,
+        ip: req.clientIp || req.ip,
+        path: req.originalUrl,
+        method: req.method,
+        details: `Blocked invoice download for order ${order.id}`
+      });
+      res.status(403).json({ error: "Forbidden: You can only access your own invoices." });
+      return;
+    }
+    res.json({
+      invoice: {
+        invoiceNumber: `INV-${order.orderNumber}`,
+        orderNumber: order.orderNumber,
+        issuedAt: order.createdAt,
+        customerName: order.customerName,
+        area: order.area,
+        address: order.address,
+        items: order.items,
+        subtotal: order.subtotal,
+        discountAmount: order.discountAmount || 0,
+        deliveryFee: order.deliveryFee || 0,
+        tipAmount: order.tipAmount || 0,
+        totalAmount: order.totalAmount,
+        paymentMethod: order.paymentMethod,
+        paymentStatus: order.paymentStatus,
+        status: order.status
+      }
+    });
   });
   app.post("/api/orders", requireAuth, (req, res) => {
     const idempotencyKey = String(req.headers["idempotency-key"] || req.body?.idempotencyKey || "").trim();
@@ -2630,11 +3150,17 @@ async function startServer() {
         const found = menuItem.addons.find((a) => a.name === aName);
         return acc + (found ? found.price : 0);
       }, 0);
-      const unitPrice = menuItem.price + (variantObj ? variantObj.priceDelta : 0) + addonPrice;
+      const mlInfo = getMlPriceDelta(menuItem, raw.mlSize);
+      const unitPrice =
+        menuItem.price +
+        mlInfo.priceDelta +
+        (variantObj ? variantObj.priceDelta : 0) +
+        addonPrice;
       builtItems.push({
         menuItemId: menuItem.id,
         sku: menuItem.sku,
         name: menuItem.name,
+        mlSize: mlInfo.mlSize || void 0,
         variantName: variantObj?.name,
         addonNames: addonList,
         qty,
@@ -2815,7 +3341,7 @@ async function startServer() {
           "/"
         );
       }
-      io.emit("user:updated", { user: sanitizeUser(linkedUser) });
+      emitPrivateUserEvent(io, linkedUser.id, "user:updated", { user: sanitizeUser(linkedUser) });
     }
     if (appliedCouponObj) {
       if (!Array.isArray(appliedCouponObj.redemptions)) appliedCouponObj.redemptions = [];
@@ -2839,7 +3365,7 @@ async function startServer() {
       linkedUser.savedArea = String(area);
       linkedUser.savedAddress = String(address).trim();
       linkedUser.savedLandmark = landmark ? String(landmark).trim() : "";
-      io.emit("user:updated", { user: sanitizeUser(linkedUser) });
+      emitPrivateUserEvent(io, linkedUser.id, "user:updated", { user: sanitizeUser(linkedUser) });
     }
     const incomingRefCode = String(req.body?.ippReferralCode || req.body?.referralCode || "").trim().toUpperCase();
     if (incomingRefCode) {
@@ -2938,9 +3464,19 @@ async function startServer() {
   app.post("/api/orders/:id/cancel", requireAuth, (req, res) => {
     const order = store.db.orders.find((o) => o.id === req.params.id);
     if (!order) return void res.status(404).json({ error: "Order not found." });
-    const myPhone = String(req.authUser.phone || "").replace(/\D/g, "");
-    const isOwner = order.userId === req.authUser.id || (!order.userId && myPhone.length >= 10 && order.customerPhone === myPhone) || isAdminRole(req.authUser.role);
+    const canManageOrder = isAdminRole(req.authUser.role) && hasPermission(req.authUser.role, "orders:manage");
+    const isOwner = isOrderOwner(order, req.authUser) || canManageOrder;
     if (!isOwner) {
+      recordSecurityEvent(store, {
+        type: "IDOR_CANCEL_BLOCKED",
+        severity: "high",
+        actorId: req.authUser.id,
+        actorRole: req.authUser.role,
+        ip: req.clientIp || req.ip,
+        path: req.originalUrl,
+        method: req.method,
+        details: `Blocked cancel attempt on order ${order.id}`
+      });
       return void res.status(403).json({ error: "Only the placing customer can cancel this order." });
     }
     if (!["New", "Accepted", "Preparing"].includes(order.status) || order.kitchenDispatched) {
@@ -2975,7 +3511,7 @@ async function startServer() {
           codBlockedNow = true;
         }
         updatedTargetUser = sanitizeUser(targetUser);
-        io.emit("user:updated", { user: updatedTargetUser });
+        emitPrivateUserEvent(io, targetUser.id, "user:updated", { user: updatedTargetUser });
       }
     }
     const refundedOnCancel = refundOrderWalletCoins(
@@ -3008,9 +3544,19 @@ async function startServer() {
   app.post("/api/orders/:id/retry-payment", requireAuth, (req, res) => {
     const order = store.db.orders.find((o) => o.id === req.params.id);
     if (!order) return void res.status(404).json({ error: "Order not found." });
-    const myPhone = String(req.authUser.phone || "").replace(/\D/g, "");
-    const isOwner = order.userId === req.authUser.id || (!order.userId && myPhone.length >= 10 && String(order.customerPhone || "").replace(/\D/g, "") === myPhone) || isAdminRole(req.authUser.role);
+    const canManageOrder = isAdminRole(req.authUser.role) && hasPermission(req.authUser.role, "orders:manage");
+    const isOwner = isOrderOwner(order, req.authUser) || canManageOrder;
     if (!isOwner) {
+      recordSecurityEvent(store, {
+        type: "IDOR_RETRY_PAYMENT_BLOCKED",
+        severity: "high",
+        actorId: req.authUser.id,
+        actorRole: req.authUser.role,
+        ip: req.clientIp || req.ip,
+        path: req.originalUrl,
+        method: req.method,
+        details: `Blocked payment retry attempt on order ${order.id}`
+      });
       return void res.status(403).json({ error: "Only the placing customer can update payment for this order." });
     }
     if (["Cancelled", "Delivered"].includes(order.status) || order.kitchenDispatched) {
@@ -3312,7 +3858,7 @@ async function startServer() {
     }
     if (changed) {
       store.save();
-      io.emit("user:updated", { user: sanitizeUser(user) });
+      emitPrivateUserEvent(io, user.id, "user:updated", { user: sanitizeUser(user) });
     }
     return { changed };
   }
@@ -3599,41 +4145,43 @@ async function startServer() {
     io.emit("stories:updated", { stories: store.db.stories.filter(isStoryVisibleOnFeed).map((st) => toClientStory(st, baseUrl)) });
     res.json({ ok: true });
   });
+  const nextSupportTicketNumber = () => {
+    let maxNum = 880;
+    for (const t of store.db.supportTickets) {
+      const m = String(t?.ticketNumber || "").match(/(\d+)$/);
+      if (m) {
+        const n = Number(m[1]);
+        if (Number.isFinite(n) && n > maxNum) maxNum = n;
+      }
+    }
+    return `SUP-${maxNum + 1}`;
+  };
   app.get("/api/support/tickets", (req, res) => {
-    if (req.authUser && isAdminRole(req.authUser.role)) {
+    applyPrivateNoStore(res);
+    const scopeMine = String(req.query.scope || "").toLowerCase() === "mine";
+    if (req.authUser && isAdminRole(req.authUser.role) && hasPermission(req.authUser.role, "support:read") && !scopeMine) {
       res.json({ tickets: store.db.supportTickets });
       return;
     }
-    if (req.authUser) {
-      const mine = store.db.supportTickets.filter(
-        (t) => t.userId === req.authUser.id || t.customerPhone === req.authUser.phone
-      );
-      res.json({ tickets: mine });
-      return;
-    }
-    const phone = String(req.query.phone || "").replace(/\D/g, "");
-    if (phone.length >= 10) {
-      res.json({ tickets: store.db.supportTickets.filter((t) => t.customerPhone === phone) });
-      return;
-    }
-    res.json({ tickets: [] });
+    res.json({ tickets: store.db.supportTickets.filter((t) => isTicketOwner(t, req.authUser, req.query.phone)) });
   });
-  app.post("/api/support/tickets", (req, res) => {
+  app.post("/api/support/tickets", supportCreateLimiter, async (req, res) => {
+    applyPrivateNoStore(res);
     const { customerName, customerPhone, subject, message, orderId } = req.body || {};
-    const cleanPhone = String(customerPhone || req.authUser?.phone || "").replace(/\D/g, "");
-    if (!subject || !message || cleanPhone.length < 10) {
+    const cleanPhone = normalizePhoneKey(customerPhone || req.authUser?.phone);
+    if (!String(subject || "").trim() || !String(message || "").trim() || cleanPhone.length < 10) {
       res.status(400).json({ error: "Phone, subject, and message are required." });
       return;
     }
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const defaultAgent = store.db.users.find((u) => u.role === "support_agent");
+    const defaultAgent = store.db.users.find((u) => u.role === "support_agent" || u.role === "support_staff");
     const ticket = {
       id: `tkt_${crypto.randomUUID().slice(0, 8)}`,
-      ticketNumber: `SUP-${880 + store.db.supportTickets.length + 1}`,
+      ticketNumber: nextSupportTicketNumber(),
       userId: req.authUser?.id,
       customerName: String(customerName || req.authUser?.fullName || "Guest Customer").trim(),
       customerPhone: cleanPhone,
-      customerEmail: req.authUser?.email || `${cleanPhone}@guest.chaipecharcha.in`,
+      customerEmail: req.authUser?.email || `${cleanPhone}@guest.chuskify.live`,
       subject: String(subject).trim(),
       orderId: orderId ? String(orderId) : void 0,
       assignedAgentId: defaultAgent?.id,
@@ -3652,13 +4200,34 @@ async function startServer() {
       updatedAt: nowIso
     };
     store.db.supportTickets.unshift(ticket);
-    store.save();
-    io.emit("support:ticket_created", { ticket });
+    const sync = await store.saveNow({ collections: ["supportTickets"] });
+    if (!sync.ok) {
+      store.db.supportTickets = store.db.supportTickets.filter((t) => t.id !== ticket.id);
+      res.status(500).json({ error: "Database save failed — support ticket was not saved. Please retry." });
+      return;
+    }
+    emitPrivateTicketEvent(io, "support:ticket_created", ticket);
     res.status(201).json({ ticket });
   });
-  app.post("/api/support/tickets/:id/messages", (req, res) => {
+  app.post("/api/support/tickets/:id/messages", async (req, res) => {
+    applyPrivateNoStore(res);
     const ticket = store.db.supportTickets.find((t) => t.id === req.params.id);
     if (!ticket) return void res.status(404).json({ error: "Ticket not found." });
+    const isStaff = Boolean(req.authUser && isAdminRole(req.authUser.role) && hasPermission(req.authUser.role, "support:manage") && req.body?.asAdmin !== false);
+    const isOwner = isTicketOwner(ticket, req.authUser, req.body?.customerPhone || req.query?.phone);
+    if (!isStaff && !isOwner) {
+      recordSecurityEvent(store, {
+        type: "IDOR_TICKET_MESSAGE_BLOCKED",
+        severity: "high",
+        actorId: req.authUser?.id || null,
+        actorRole: req.authUser?.role || "guest",
+        ip: req.clientIp || req.ip,
+        path: req.originalUrl,
+        method: req.method,
+        details: `Blocked message attempt on ticket ${ticket.id}`
+      });
+      return void res.status(403).json({ error: "Forbidden: You can only reply to your own support ticket." });
+    }
     if (ticket.status === "Resolved") {
       res.status(400).json({ error: "This ticket is closed. No further messages can be sent." });
       return;
@@ -3669,8 +4238,7 @@ async function startServer() {
       res.status(400).json({ error: "Message text is required." });
       return;
     }
-    const isStaff = Boolean(req.authUser && isAdminRole(req.authUser.role) && req.body?.asAdmin !== false);
-    const senderType = isStaff ? req.authUser.role === "support_agent" ? "agent" : "admin" : "customer";
+    const senderType = isStaff ? (req.authUser.role === "support_agent" || req.authUser.role === "support_staff" ? "agent" : "admin") : "customer";
     const msg = {
       id: `msg_${crypto.randomUUID().slice(0, 6)}`,
       sender: senderType,
@@ -3679,16 +4247,26 @@ async function startServer() {
       couponCode: isStaff ? couponCode : void 0,
       at: (/* @__PURE__ */ new Date()).toISOString()
     };
+    const prevUpdatedAt = ticket.updatedAt;
+    const prevCoupon = ticket.issuedCouponCode;
     if (isStaff && couponCode) {
       ticket.issuedCouponCode = couponCode;
     }
+    if (!Array.isArray(ticket.messages)) ticket.messages = [];
     ticket.messages.push(msg);
     ticket.updatedAt = msg.at;
-    store.save();
-    io.emit("support:message", { ticketId: ticket.id, ticket });
+    const sync = await store.saveNow({ collections: ["supportTickets"] });
+    if (!sync.ok) {
+      ticket.messages.pop();
+      ticket.updatedAt = prevUpdatedAt;
+      ticket.issuedCouponCode = prevCoupon;
+      res.status(500).json({ error: "Database save failed — message was not saved. Please retry." });
+      return;
+    }
+    emitPrivateTicketEvent(io, "support:message", ticket, { ticketId: ticket.id });
     res.json({ ticket });
   });
-  app.post("/api/support/tickets/:id/assign", requireAuth, requireAdmin, (req, res) => {
+  app.post("/api/support/tickets/:id/assign", requirePerm("support:manage"), async (req, res) => {
     const ticket = store.db.supportTickets.find((t) => t.id === req.params.id);
     const agent = store.db.users.find((u) => u.id === req.body?.agentId && isAdminRole(u.role));
     if (!ticket || !agent) {
@@ -3706,34 +4284,35 @@ async function startServer() {
       at: ticket.updatedAt
     });
     recordAudit(req.authUser, "TICKET_TRANSFERRED", ticket.ticketNumber, `Transferred to ${agent.email}`);
-    store.save();
-    io.emit("support:message", { ticketId: ticket.id, ticket });
+    if (!(await commitAdminSave(res, ["supportTickets", "auditLogs"]))) return;
+    emitPrivateTicketEvent(io, "support:message", ticket, { ticketId: ticket.id });
     res.json({ ticket });
   });
-  app.post("/api/support/tickets/:id/resolve", requireAuth, requireAdmin, (req, res) => {
+  app.post("/api/support/tickets/:id/resolve", requirePerm("support:manage"), async (req, res) => {
     const ticket = store.db.supportTickets.find((t) => t.id === req.params.id);
     if (!ticket) return void res.status(404).json({ error: "Ticket not found." });
     ticket.status = "Resolved";
     ticket.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
     ticket.messages.push({
       id: `msg_${crypto.randomUUID().slice(0, 6)}`,
-      sender: req.authUser.role === "support_agent" ? "agent" : "admin",
+      sender: req.authUser.role === "support_agent" || req.authUser.role === "support_staff" ? "agent" : "admin",
       senderName: req.authUser.fullName,
       text: "Ticket marked Resolved & Closed. Chat is now locked.",
       at: ticket.updatedAt
     });
     recordAudit(req.authUser, "SUPPORT_RESOLVED", ticket.ticketNumber, `Closed ticket for ${ticket.customerName}`);
-    store.save();
-    io.emit("support:message", { ticketId: ticket.id, ticket });
+    if (!(await commitAdminSave(res, ["supportTickets", "auditLogs"]))) return;
+    emitPrivateTicketEvent(io, "support:message", ticket, { ticketId: ticket.id });
     res.json({ ticket });
   });
   app.post("/api/delivery/login", (req, res) => {
-    const cleanPhone = String(req.body?.phone || "").replace(/\D/g, "");
+    applyPrivateNoStore(res);
+    const cleanPhone = normalizePhoneKey(req.body?.phone);
     if (cleanPhone.length < 10) {
       res.status(400).json({ error: "Enter a valid 10-digit registered mobile number." });
       return;
     }
-    let partner = store.db.deliveryPartners.find((p) => p.phone === cleanPhone);
+    let partner = store.db.deliveryPartners.find((p) => normalizePhoneKey(p.phone) === cleanPhone);
     if (!partner && req.body?.name) {
       const upiId = String(req.body?.upiId || "").trim();
       if (!upiId || !upiId.includes("@")) {
@@ -3758,15 +4337,17 @@ async function startServer() {
       };
       store.db.deliveryPartners.push(partner);
       store.save();
-      io.emit("delivery:partners_updated", { partners: store.db.deliveryPartners });
+      emitPartnersUpdate(io);
     }
     if (!partner) {
       res.status(404).json({ error: "Partner phone not found. Fill in Name, UPI ID & Vehicle to register." });
       return;
     }
-    res.json({ partner, upiVpa: store.db.storeSettings.upiVpa, upiPayeeName: store.db.storeSettings.upiPayeeName });
+    const partnerToken = signPartnerToken(partner.id, SESSION_SECRET);
+    setPartnerSessionCookie(res, partnerToken);
+    res.json({ partner, partnerToken, upiVpa: store.db.storeSettings.upiVpa, upiPayeeName: store.db.storeSettings.upiPayeeName });
   });
-  app.patch("/api/delivery/partners/:id/upi", (req, res) => {
+  app.patch("/api/delivery/partners/:id/upi", requireDeliveryPartnerOrAdmin, (req, res) => {
     const partner = store.db.deliveryPartners.find((p) => p.id === req.params.id);
     const upiId = String(req.body?.upiId || "").trim();
     if (!partner || !upiId.includes("@")) {
@@ -3775,10 +4356,10 @@ async function startServer() {
     }
     partner.upiId = upiId;
     store.save();
-    io.emit("delivery:partners_updated", { partners: store.db.deliveryPartners });
+    emitPartnersUpdate(io);
     res.json({ partner });
   });
-  app.get("/api/delivery/partners/:id/orders", (req, res) => {
+  app.get("/api/delivery/partners/:id/orders", requireDeliveryPartnerOrAdmin, (req, res) => {
     const partner = store.db.deliveryPartners.find((p) => p.id === req.params.id);
     if (!partner) return void res.status(404).json({ error: "Delivery partner not found." });
     const orders = store.db.orders
@@ -3793,7 +4374,7 @@ async function startServer() {
       upiPayeeName: store.db.storeSettings.upiPayeeName
     });
   });
-  app.patch("/api/delivery/partners/:id/status", (req, res) => {
+  app.patch("/api/delivery/partners/:id/status", requireDeliveryPartnerOrAdmin, (req, res) => {
     const partner = store.db.deliveryPartners.find((p) => p.id === req.params.id);
     if (!partner) return void res.status(404).json({ error: "Delivery partner not found." });
     const desired = Boolean(req.body?.isOnline);
@@ -3803,14 +4384,17 @@ async function startServer() {
     }
     partner.isOnline = desired;
     store.save();
-    io.emit("delivery:partners_updated", { partners: store.db.deliveryPartners });
+    emitPartnersUpdate(io);
     res.json({ partner });
   });
-  app.post("/api/delivery/orders/:orderId/stage", (req, res) => {
-    const { partnerId, stage, codCollectionMode } = req.body || {};
-    const partner = store.db.deliveryPartners.find((p) => p.id === partnerId);
+  app.post("/api/delivery/orders/:orderId/stage", requireDeliveryPartnerOrAdmin, (req, res) => {
+    const requestedPartnerId = req.deliveryIsAdmin ? req.body?.partnerId : req.authPartner?.id;
+    const partner = store.db.deliveryPartners.find((p) => p.id === requestedPartnerId);
     const order = store.db.orders.find((o) => o.id === req.params.orderId);
     if (!partner || !order) return void res.status(404).json({ error: "Order or partner not found." });
+    if (!req.deliveryIsAdmin && order.deliveryPartnerId && order.deliveryPartnerId !== partner.id) {
+      return void res.status(403).json({ error: "Forbidden: This order is not assigned to you." });
+    }
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
     const typedStage = stage;
     if (typedStage === "Rejected") {
@@ -3941,7 +4525,7 @@ async function startServer() {
       io
     );
     store.save({ collections: ["orders", "deliveryPartners", "notifications", "auditLogs"] });
-    io.emit("delivery:partners_updated", { partners: store.db.deliveryPartners });
+    emitPartnersUpdate(io);
     emitOrderEvent("order:updated", order, true);
     res.json({ order: stripOrderSecretsForRider(enrichOrderWithPartner(order)), partner });
   });
@@ -3997,7 +4581,7 @@ async function startServer() {
       res.status(500).json({ error: "Unable to record Sip audit." });
     }
   });
-  app.get("/api/admin/sip/analytics", requireAuth, requireAdmin, (_req, res) => {
+  app.get("/api/admin/sip/analytics", requirePerm("analytics:read"), (_req, res) => {
     const logs = Array.isArray(store.db.sipAuditLogs) ? store.db.sipAuditLogs : [];
     const todayKey = new Date().toISOString().slice(0, 10);
     const uniqueSet = new Set();
@@ -4084,10 +4668,411 @@ async function startServer() {
       recentLogs: logs.slice(0, 200)
     });
   });
-  app.get("/api/admin/overview", requireAuth, requireAdmin, (req, res) => {
-    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
-    const baseUrl = getMediaBaseUrl(req);
+  // RBAC-gated admin order search (strictly forbidden for normal customers!)
+  app.get("/api/admin/orders/search", requirePerm("orders:search"), sensitiveSearchLimiter, (req, res) => {
+    const q = String(req.query.q || req.query.phone || req.query.orderNumber || "").trim().toLowerCase();
+    const phoneDigits = normalizePhoneKey(q);
+    let matches = store.db.orders.slice().sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    if (q) {
+      matches = matches.filter((o) => {
+        const orderNum = String(o.orderNumber || "").toLowerCase();
+        const orderPhone = normalizePhoneKey(o.customerPhone);
+        const orderEmail = String(o.customerEmail || "").toLowerCase();
+        const orderName = String(o.customerName || "").toLowerCase();
+        return (
+          orderNum.includes(q) ||
+          orderEmail.includes(q) ||
+          orderName.includes(q) ||
+          (phoneDigits.length >= 4 && orderPhone.includes(phoneDigits))
+        );
+      });
+    }
+    recordAudit(req.authUser, "ADMIN_ORDER_SEARCH", "orders", `Searched "${q.slice(0, 40)}" (${matches.length} hits)`);
+    res.json({ orders: matches.slice(0, 100).map((o) => sanitizeOrderForSearch(enrichOrderWithPartner(o), req.authUser.role)) });
+  });
+
+  // Super Admin / Admin / Owner security monitoring log
+  app.get("/api/admin/security/events", requirePerm("security:read"), (_req, res) => {
+    res.json({ events: store.db.securityEvents || [] });
+  });
+
+  // Helper to normalize & query unified Audit Logs + Security Events
+  const getUnifiedAuditRecords = () => {
+    const rawLogs = Array.isArray(store.db.auditLogs) ? store.db.auditLogs : [];
+    const normalizedLogs = rawLogs.map((entry) => {
+      const inferred = inferAuditMeta(entry.action, {
+        category: entry.category,
+        resourceType: entry.resourceType,
+        severity: entry.severity,
+        result: entry.result
+      });
+      return {
+        id: entry.id,
+        actorAdminId: entry.actorAdminId || entry.actorId || null,
+        actorNameSnapshot: entry.actorNameSnapshot || entry.actorName || "System",
+        actorRoleSnapshot: entry.actorRoleSnapshot || entry.actorRole || "system",
+        action: entry.action || "ADMIN_ACTION",
+        category: inferred.category,
+        resourceType: inferred.resourceType,
+        resourceId: entry.resourceId || entry.target || "system",
+        targetUserId: entry.targetUserId || null,
+        description: entry.description || entry.details || "",
+        oldValues: entry.oldValues ?? null,
+        newValues: entry.newValues ?? null,
+        ipAddress: entry.ipAddress || "—",
+        userAgent: entry.userAgent || "",
+        requestId: entry.requestId || null,
+        result: inferred.result,
+        severity: inferred.severity,
+        timestamp: entry.timestamp || new Date().toISOString(),
+        hash: entry.hash || null,
+        prevHash: entry.prevHash || null
+      };
+    });
+    // Include historical securityEvents that pre-date audit mirroring
+    const existingReqIds = new Set(normalizedLogs.map((l) => l.requestId).filter(Boolean));
+    const secEvents = Array.isArray(store.db.securityEvents) ? store.db.securityEvents : [];
+    const secMapped = [];
+    for (const ev of secEvents) {
+      if (ev.requestId && existingReqIds.has(ev.requestId)) continue;
+      if (ev.type === "RBAC_FORBIDDEN") continue; // Already recorded directly in auditLogs as ACCESS_DENIED
+      secMapped.push({
+        id: ev.id,
+        actorAdminId: ev.actorId || null,
+        actorNameSnapshot: ev.actorId ? ev.actorId : "Anonymous",
+        actorRoleSnapshot: ev.actorRole || "anonymous",
+        action: ev.type || "SECURITY_EVENT",
+        category: "SECURITY",
+        resourceType: "security",
+        resourceId: ev.path || "api",
+        targetUserId: null,
+        description: ev.details || "",
+        oldValues: null,
+        newValues: null,
+        ipAddress: ev.ipPrefix || "—",
+        userAgent: "",
+        requestId: ev.requestId || null,
+        result: /(BLOCKED|FORBIDDEN|DENIED|IDOR|CSRF|RATE_LIMIT|TAMPER)/.test(ev.type || "")
+          ? "DENIED"
+          : /(FAIL|LOCKOUT|INVALID)/.test(ev.type || "")
+            ? "FAILED"
+            : "SUCCESS",
+        severity: String(ev.severity || "").toLowerCase() === "high" || String(ev.severity || "").toLowerCase() === "critical"
+          ? "CRITICAL"
+          : String(ev.severity || "").toLowerCase() === "info"
+            ? "INFO"
+            : "WARNING",
+        timestamp: ev.at || new Date().toISOString(),
+        hash: null,
+        prevHash: null
+      });
+    }
+    return [...normalizedLogs, ...secMapped];
+  };
+
+  const filterAuditRecords = (list, query) => {
+    const search = String(query.search || "").trim().toLowerCase();
+    const adminFilter = String(query.admin || "").trim().toLowerCase();
+    const actionFilter = String(query.action || "").trim().toLowerCase();
+    const categoryFilter = String(query.category || "").trim().toUpperCase();
+    const severityFilter = String(query.severity || "").trim().toUpperCase();
+    const resultFilter = String(query.result || "").trim().toUpperCase();
+    const resourceTypeFilter = String(query.resourceType || "").trim().toLowerCase();
+    const dateFromMs = query.dateFrom ? Date.parse(String(query.dateFrom)) : NaN;
+    const dateToRaw = query.dateTo ? String(query.dateTo) : "";
+    const dateToMs = dateToRaw
+      ? Date.parse(dateToRaw.length <= 10 ? `${dateToRaw}T23:59:59.999Z` : dateToRaw)
+      : NaN;
+
+    return list.filter((item) => {
+      if (categoryFilter && categoryFilter !== "ALL" && item.category !== categoryFilter) return false;
+      if (severityFilter && severityFilter !== "ALL" && item.severity !== severityFilter) return false;
+      if (resultFilter && resultFilter !== "ALL" && item.result !== resultFilter) return false;
+      if (resourceTypeFilter && resourceTypeFilter !== "all" && item.resourceType.toLowerCase() !== resourceTypeFilter) return false;
+      if (adminFilter && adminFilter !== "all" && !`${item.actorAdminId || ""} ${item.actorNameSnapshot}`.toLowerCase().includes(adminFilter)) return false;
+      if (actionFilter && !item.action.toLowerCase().includes(actionFilter)) return false;
+      if (Number.isFinite(dateFromMs) && Date.parse(item.timestamp) < dateFromMs) return false;
+      if (Number.isFinite(dateToMs) && Date.parse(item.timestamp) > dateToMs) return false;
+      if (search) {
+        const hay = `${item.id} ${item.actorNameSnapshot} ${item.actorRoleSnapshot} ${item.action} ${item.category} ${item.resourceType} ${item.resourceId} ${item.description} ${item.requestId || ""}`.toLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
+    });
+  };
+
+  // Dedicated Audit Logs List API (Server-side filter, sort, pagination)
+  app.get("/api/admin/audit-logs", requirePerm("audit.logs.view"), (req, res) => {
+    applyPrivateNoStore(res);
+    const canViewSensitive = hasPermission(req.authUser.role, "audit.logs.view_sensitive") || isSuperAdminRole(req.authUser.role);
+    const allRecords = getUnifiedAuditRecords();
+    const summary = {
+      totalEvents: allRecords.length,
+      successCount: allRecords.filter((r) => r.result === "SUCCESS").length,
+      failedCount: allRecords.filter((r) => r.result === "FAILED").length,
+      deniedCount: allRecords.filter((r) => r.result === "DENIED").length,
+      criticalCount: allRecords.filter((r) => r.severity === "CRITICAL").length
+    };
+    const categories = Array.from(new Set(allRecords.map((r) => r.category))).sort();
+    const resourceTypes = Array.from(new Set(allRecords.map((r) => r.resourceType))).sort();
+    const admins = Array.from(new Set(allRecords.map((r) => r.actorNameSnapshot).filter(Boolean))).sort().slice(0, 60);
+
+    const filtered = filterAuditRecords(allRecords, req.query || {});
+    const sortBy = ["timestamp", "action", "category", "severity", "result", "actorNameSnapshot"].includes(String(req.query.sortBy))
+      ? String(req.query.sortBy)
+      : "timestamp";
+    const sortDir = String(req.query.sortDir || "desc").toLowerCase() === "asc" ? 1 : -1;
+    filtered.sort((a, b) => {
+      const av = String(a[sortBy] || "");
+      const bv = String(b[sortBy] || "");
+      if (sortBy === "timestamp") return (Date.parse(av) - Date.parse(bv)) * sortDir;
+      return av.localeCompare(bv) * sortDir;
+    });
+
+    const page = Math.max(1, Number.parseInt(String(req.query.page || "1"), 10) || 1);
+    const limit = Math.max(5, Math.min(100, Number.parseInt(String(req.query.limit || "20"), 10) || 20));
+    const total = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const safePage = Math.min(page, totalPages);
+    const start = (safePage - 1) * limit;
+    const items = filtered.slice(start, start + limit).map((item) =>
+      canViewSensitive ? item : { ...item, userAgent: "", requestId: item.requestId ? `${item.requestId.slice(0, 6)}…` : null }
+    );
+
     res.json({
+      items,
+      pagination: { page: safePage, limit, total, totalPages },
+      summary,
+      facets: { categories, resourceTypes, admins },
+      canExport: hasPermission(req.authUser.role, "audit.logs.export") || isSuperAdminRole(req.authUser.role),
+      canViewSensitive
+    });
+  });
+
+  // Safe CSV Export of Audit Logs (RBAC: audit.logs.export)
+  app.get("/api/admin/audit-logs/export", requirePerm("audit.logs.export"), (req, res) => {
+    applyPrivateNoStore(res);
+    const allRecords = getUnifiedAuditRecords();
+    const filtered = filterAuditRecords(allRecords, req.query || {}).sort(
+      (a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)
+    );
+    recordAudit(req.authUser, "AUDIT_LOG_EXPORT", "audit_logs", `Exported ${filtered.length} audit log row(s) as CSV`, {
+      category: "FINANCE",
+      resourceType: "export",
+      result: "SUCCESS",
+      severity: "WARNING"
+    });
+    store.save({ collections: ["auditLogs"] });
+
+    const header = [
+      "Event ID",
+      "Timestamp (UTC)",
+      "Admin",
+      "Role",
+      "Action",
+      "Category",
+      "Resource Type",
+      "Resource ID",
+      "Result",
+      "Severity",
+      "IP Address",
+      "Request ID",
+      "Description"
+    ];
+    const rows = filtered.slice(0, 5000).map((r) =>
+      [
+        r.id,
+        r.timestamp,
+        r.actorNameSnapshot,
+        r.actorRoleSnapshot,
+        r.action,
+        r.category,
+        r.resourceType,
+        r.resourceId,
+        r.result,
+        r.severity,
+        r.ipAddress,
+        r.requestId || "",
+        r.description
+      ]
+        .map(csvEscapeFormulaSafe)
+        .join(",")
+    );
+    const csv = [header.map(csvEscapeFormulaSafe).join(","), ...rows].join("\r\n");
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="chuskify-audit-logs-${new Date().toISOString().slice(0, 10)}.csv"`);
+    res.send(csv);
+  });
+
+  // Single Audit Log Details API
+  app.get("/api/admin/audit-logs/:id", requirePerm("audit.logs.view"), (req, res) => {
+    applyPrivateNoStore(res);
+    const allRecords = getUnifiedAuditRecords();
+    const found = allRecords.find((r) => r.id === req.params.id);
+    if (!found) {
+      res.status(404).json({ error: "Audit log event not found." });
+      return;
+    }
+    const canViewSensitive = hasPermission(req.authUser.role, "audit.logs.view_sensitive") || isSuperAdminRole(req.authUser.role);
+    res.json({
+      event: canViewSensitive ? found : { ...found, userAgent: "[Restricted]", requestId: found.requestId ? `${found.requestId.slice(0, 6)}…` : null }
+    });
+  });
+
+  // Enforce strict immutability: audit logs can never be edited or deleted via API
+  const blockAuditMutation = (req, res) => {
+    recordAudit(req.authUser, "AUDIT_TAMPER_ATTEMPT", req.params.id || "audit_logs", `Blocked ${req.method} attempt on immutable audit log`, {
+      category: "SECURITY",
+      resourceType: "security",
+      result: "DENIED",
+      severity: "CRITICAL"
+    });
+    store.save({ collections: ["auditLogs"] });
+    res.status(403).json({ error: "Audit logs are immutable and cannot be modified or deleted." });
+  };
+  app.patch("/api/admin/audit-logs/:id", requireAuth, requireAdmin, blockAuditMutation);
+  app.put("/api/admin/audit-logs/:id", requireAuth, requireAdmin, blockAuditMutation);
+  app.delete("/api/admin/audit-logs/:id", requireAuth, requireAdmin, blockAuditMutation);
+
+  // Roles & Permissions matrix API
+  app.get("/api/admin/roles", requirePerm("admin.users.view"), (_req, res) => {
+    applyPrivateNoStore(res);
+    const users = store.db.users || [];
+    const roles = Object.entries(ROLE_PERMISSIONS).map(([roleKey, permissions]) => {
+      const meta = ROLE_LABELS[roleKey] || { label: roleKey, description: "" };
+      return {
+        key: roleKey,
+        label: meta.label,
+        description: meta.description,
+        permissions,
+        memberCount: users.filter((u) => u.role === roleKey).length
+      };
+    });
+    res.json({ roles });
+  });
+
+  // Real-time Dashboard Analytics API (zero hardcoded production values)
+  app.get("/api/admin/analytics/dashboard", requirePerm("overview:read"), (req, res) => {
+    applyPrivateNoStore(res);
+    const orders = Array.isArray(store.db.orders) ? store.db.orders : [];
+    const users = Array.isArray(store.db.users) ? store.db.users : [];
+    const tickets = Array.isArray(store.db.supportTickets) ? store.db.supportTickets : [];
+    const ingredients = Array.isArray(store.db.ingredients) ? store.db.ingredients : [];
+    const coupons = Array.isArray(store.db.coupons) ? store.db.coupons : [];
+    const partners = Array.isArray(store.db.deliveryPartners) ? store.db.deliveryPartners : [];
+    const auditLogs = getUnifiedAuditRecords();
+
+    const now = new Date();
+    const todayKey = now.toISOString().slice(0, 10);
+    const weekAgoMs = now.getTime() - 7 * 24 * 60 * 60 * 1000;
+
+    const nonCancelled = orders.filter((o) => !["Cancelled", "Rejected"].includes(o.status));
+    const todayOrders = orders.filter((o) => String(o.createdAt || "").slice(0, 10) === todayKey).length;
+    const pendingOrders = orders.filter((o) => ["New", "Accepted", "Preparing", "Ready", "Out for Delivery"].includes(o.status)).length;
+    const completedOrders = orders.filter((o) => o.status === "Delivered").length;
+    const cancelledOrders = orders.filter((o) => ["Cancelled", "Rejected"].includes(o.status)).length;
+    const totalRevenue = nonCancelled.reduce((sum, o) => sum + (Number(o.totalAmount ?? o.total) || 0), 0);
+
+    const successfulPayments = orders.filter((o) => o.paymentStatus === "Verified" || o.paymentStatus === "Paid" || (o.paymentMethod === "COD" && o.status === "Delivered")).length;
+    const pendingPayments = orders.filter((o) => o.paymentStatus === "Pending" && !["Cancelled", "Rejected"].includes(o.status)).length;
+    const failedPayments = orders.filter((o) => o.paymentStatus === "Rejected" || o.paymentStatus === "Failed").length;
+    const refundsTotal = orders
+      .filter((o) => ["Cancelled", "Rejected"].includes(o.status) && (o.walletCoinsRefunded || o.refundAmount || 0) > 0)
+      .reduce((sum, o) => sum + (Number(o.refundAmount || o.walletCoinsRefunded) || 0), 0);
+    const refundedOrders = orders.filter((o) => ["Cancelled", "Rejected"].includes(o.status) && o.paymentMethod === "UPI").length;
+
+    const customers = users.filter((u) => u.role === "customer");
+    const newCustomers = customers.filter((u) => {
+      const ts = Date.parse(u.createdAt || "");
+      return Number.isFinite(ts) && ts >= weekAgoMs;
+    }).length;
+    const activeCampaigns = coupons.filter((c) => c.active !== false).length + 1; // +1 for Chai Club 50 when active
+
+    // 14-day revenue & order trend buckets
+    const trend = [];
+    for (let i = 13; i >= 0; i -= 1) {
+      const d = new Date(now.getTime() - i * 24 * 60 * 60 * 1000);
+      const key = d.toISOString().slice(0, 10);
+      const label = d.toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
+      const dayOrders = orders.filter((o) => String(o.createdAt || "").slice(0, 10) === key);
+      const dayRev = dayOrders
+        .filter((o) => !["Cancelled", "Rejected"].includes(o.status))
+        .reduce((sum, o) => sum + (Number(o.totalAmount ?? o.total) || 0), 0);
+      trend.push({ date: key, label, orders: dayOrders.length, revenue: Math.round(dayRev) });
+    }
+
+    const recentOrders = orders
+      .slice()
+      .sort((a, b) => Date.parse(b.createdAt || "") - Date.parse(a.createdAt || ""))
+      .slice(0, 8)
+      .map((o) => sanitizeOrderForSearch(enrichOrderWithPartner(o), req.authUser.role));
+
+    const recentTransactions = orders
+      .slice()
+      .sort((a, b) => Date.parse(b.updatedAt || b.createdAt || "") - Date.parse(a.updatedAt || a.createdAt || ""))
+      .slice(0, 8)
+      .map((o) => ({
+        id: o.id,
+        orderNumber: o.orderNumber,
+        customerName: o.customerName,
+        amount: Number(o.totalAmount ?? o.total) || 0,
+        method: o.paymentMethod,
+        status: o.paymentStatus,
+        utrNumber: hasPermission(req.authUser.role, "finance:manage") ? o.utrNumber || "" : "",
+        at: o.updatedAt || o.createdAt
+      }));
+
+    const canViewAudit = hasPermission(req.authUser.role, "audit.logs.view") || isSuperAdminRole(req.authUser.role);
+    const recentActivities = canViewAudit ? auditLogs.slice(0, 8) : [];
+
+    const alerts = [];
+    const awaitingVerify = orders.filter((o) => o.paymentMethod === "UPI" && o.paymentStatus === "Pending" && !["Cancelled", "Rejected"].includes(o.status)).length;
+    if (awaitingVerify > 0) alerts.push({ id: "al_upi", level: "warning", title: `${awaitingVerify} UPI payment(s) awaiting verification`, tab: "live-orders" });
+    const newWaiting = orders.filter((o) => o.status === "New").length;
+    if (newWaiting > 0) alerts.push({ id: "al_new", level: "critical", title: `${newWaiting} new order(s) waiting for acceptance`, tab: "live-orders" });
+    const lowStock = ingredients.filter((i) => i.stockQty <= i.reorderLevel).length;
+    if (lowStock > 0) alerts.push({ id: "al_stock", level: "warning", title: `${lowStock} inventory item(s) below reorder threshold`, tab: "inventory" });
+    const openTickets = tickets.filter((t) => t.status === "Open").length;
+    if (openTickets > 0) alerts.push({ id: "al_tkt", level: "info", title: `${openTickets} open customer support ticket(s)`, tab: "support" });
+    const criticalSec = auditLogs.filter((r) => r.severity === "CRITICAL" && Date.parse(r.timestamp) >= weekAgoMs).length;
+    if (criticalSec > 0 && canViewAudit) alerts.push({ id: "al_sec", level: "critical", title: `${criticalSec} critical security event(s) in the last 7 days`, tab: "audit-logs" });
+
+    res.json({
+      kpis: {
+        totalOrders: orders.length,
+        todayOrders,
+        pendingOrders,
+        completedOrders,
+        cancelledOrders,
+        totalRevenue: Math.round(totalRevenue),
+        successfulPayments,
+        pendingPayments,
+        failedPayments,
+        refunds: refundedOrders,
+        refundsTotal: Math.round(refundsTotal),
+        totalCustomers: customers.length,
+        newCustomers,
+        activeCampaigns,
+        onlineRiders: partners.filter((p) => p.isOnline).length,
+        openTickets
+      },
+      trend,
+      paymentBreakdown: {
+        successful: successfulPayments,
+        pending: pendingPayments,
+        failed: failedPayments
+      },
+      recentOrders,
+      recentTransactions,
+      recentActivities,
+      alerts
+    });
+  });
+
+  app.get("/api/admin/overview", requirePerm("overview:read"), (req, res) => {
+    applyPrivateNoStore(res);
+    const baseUrl = getMediaBaseUrl(req);
+    const rawOverview = {
       storeSettings: store.db.storeSettings,
       festivalTheme: store.db.festivalTheme,
       festivalPresets: Object.values(FESTIVAL_PRESETS),
@@ -4117,9 +5102,10 @@ async function startServer() {
       projects: store.db.projects,
       challenges: store.db.challenges,
       activities: store.db.activities || []
-    });
+    };
+    res.json(filterAdminOverviewForRole(rawOverview, req.authUser.role));
   });
-  app.post("/api/admin/agents", requireAuth, requireAdmin, async (req, res) => {
+  app.post("/api/admin/agents", requirePerm("roles:manage"), async (req, res) => {
     const { fullName, username, phone, password } = req.body || {};
     const cleanUsername = String(username || "").trim().toLowerCase().replace(/@chaipecharcha\.in$/, "").replace(/[^a-z0-9._-]/g, "");
     if (!fullName || cleanUsername.length < 3 || !password || String(password).length < 6) {
@@ -4178,7 +5164,7 @@ async function startServer() {
     if (!(await commitAdminSave(res, ["users", "auditLogs", "activities"]))) return;
     res.status(201).json({ agent: sanitizeUser(agent) });
   });
-  app.post("/api/admin/users/:id/wallet", requireAuth, requireAdmin, async (req, res) => {
+  app.post("/api/admin/users/:id/wallet", requirePerm("finance:manage"), async (req, res) => {
     const target = store.db.users.find((u) => u.id === req.params.id);
     if (!target) return void res.status(404).json({ error: "User not found." });
     const coins = Number(req.body?.deltaCoins ?? req.body?.coins ?? 0);
@@ -4190,13 +5176,18 @@ async function startServer() {
     if (!(await commitAdminSave(res, ["users", "auditLogs", "activities"]))) return;
     res.json({ user: sanitizeUser(target) });
   });
-  app.patch("/api/admin/users/:id/moderation", requireAuth, requireAdmin, async (req, res) => {
+  app.patch("/api/admin/users/:id/moderation", requirePerm("moderation:manage"), async (req, res) => {
     const target = store.db.users.find((u) => u.id === req.params.id);
     if (!target) return void res.status(404).json({ error: "User not found." });
     if (target.id === req.authUser.id && req.body?.isBlocked) {
       return void res.status(400).json({ error: "You cannot block your own active admin account." });
     }
-    if (typeof req.body?.isBlocked === "boolean") target.isBlocked = req.body.isBlocked;
+    if (typeof req.body?.isBlocked === "boolean") {
+      target.isBlocked = req.body.isBlocked;
+      if (target.isBlocked && Array.isArray(store.db.sessions)) {
+        store.db.sessions = store.db.sessions.filter((s) => s.userId !== target.id);
+      }
+    }
     if (typeof req.body?.isRestricted === "boolean") target.isRestricted = req.body.isRestricted;
     if (typeof req.body?.codBlocked === "boolean") {
       target.codBlocked = req.body.codBlocked;
@@ -4218,11 +5209,11 @@ async function startServer() {
       "USER_MODERATION",
       `Updated ${target.email}: blocked=${target.isBlocked}, restricted=${target.isRestricted}, codBlocked=${target.codBlocked}`
     );
-    if (!(await commitAdminSave(res, ["users", "auditLogs", "activities"]))) return;
-    io.emit("user:updated", { user: sanitizeUser(target) });
+    if (!(await commitAdminSave(res, ["users", "sessions", "auditLogs", "activities"]))) return;
+    emitPrivateUserEvent(io, target.id, "user:updated", { user: sanitizeUser(target) });
     res.json({ user: sanitizeUser(target) });
   });
-  app.post("/api/admin/slides", requireAuth, requireAdmin, async (req, res) => {
+  app.post("/api/admin/slides", requirePerm("content:manage"), async (req, res) => {
     const { title, subtitle, badgeText = "Featured", ctaLabel = "Explore", ctaRoute = "#menu-catalog", imageUrl, visualTheme = "kulhad-chai" } = req.body || {};
     if (!title || !subtitle) return void res.status(400).json({ error: "Slide title and subtitle required." });
     const slideId = `sld_${crypto.randomUUID().slice(0, 6)}`;
@@ -4248,7 +5239,7 @@ async function startServer() {
     io.emit("slides:updated", { heroSlides: store.db.heroSlides.filter((s) => s.active).map((s) => toClientSlide(s, baseUrl)) });
     res.status(201).json({ slide: toClientSlide(slide, baseUrl) });
   });
-  app.patch("/api/admin/slides/:id", requireAuth, requireAdmin, async (req, res) => {
+  app.patch("/api/admin/slides/:id", requirePerm("content:manage"), async (req, res) => {
     const slide = store.db.heroSlides.find((s) => s.id === req.params.id);
     if (!slide) return void res.status(404).json({ error: "Slide not found." });
     if (typeof req.body?.title === "string" && req.body.title.trim()) slide.title = req.body.title.trim();
@@ -4270,7 +5261,7 @@ async function startServer() {
     io.emit("slides:updated", { heroSlides: store.db.heroSlides.slice().sort((a, b) => a.sortOrder - b.sortOrder).filter((s) => s.active).map((s) => toClientSlide(s, baseUrl)) });
     res.json({ slide: toClientSlide(slide, baseUrl) });
   });
-  app.delete("/api/admin/slides/:id", requireAuth, requireAdmin, async (req, res) => {
+  app.delete("/api/admin/slides/:id", requirePerm("content:manage"), async (req, res) => {
     store.db.heroSlides = store.db.heroSlides.filter((s) => s.id !== req.params.id);
     if (!(await commitAdminSave(res, ["heroSlides", "auditLogs"]))) return;
     const baseUrl = getMediaBaseUrl(req);
@@ -4282,7 +5273,7 @@ async function startServer() {
     const list = (store.db.musicLibrary || []).map((t) => toClientTrack(t, baseUrl));
     res.json({ musicLibrary: list });
   });
-  app.post("/api/admin/music", requireAuth, requireAdmin, async (req, res) => {
+  app.post("/api/admin/music", requirePerm("content:manage"), async (req, res) => {
     const { title, artist = "Uploaded Audio", category = "Admin Upload", audioDataUrl, audioUrl, durationSec = 45 } = req.body || {};
     const cleanTitle = String(title || "").trim();
     const rawAudio = String(audioDataUrl || audioUrl || "").trim();
@@ -4326,7 +5317,7 @@ async function startServer() {
     io.emit("music:updated", { musicLibrary: store.db.musicLibrary.map((t) => toClientTrack(t, baseUrl)) });
     res.status(201).json({ track: toClientTrack(track, baseUrl) });
   });
-  app.patch("/api/admin/music/:id", requireAuth, requireAdmin, async (req, res) => {
+  app.patch("/api/admin/music/:id", requirePerm("content:manage"), async (req, res) => {
     const track = (store.db.musicLibrary || []).find((t) => t.id === req.params.id);
     if (!track) return void res.status(404).json({ error: "Track not found." });
     if (typeof req.body?.title === "string" && req.body.title.trim()) track.title = req.body.title.trim();
@@ -4340,7 +5331,7 @@ async function startServer() {
     io.emit("music:updated", { musicLibrary: store.db.musicLibrary.map((t) => toClientTrack(t, baseUrl)) });
     res.json({ track: toClientTrack(track, baseUrl) });
   });
-  app.delete("/api/admin/music/:id", requireAuth, requireAdmin, async (req, res) => {
+  app.delete("/api/admin/music/:id", requirePerm("content:manage"), async (req, res) => {
     store.db.musicLibrary = store.db.musicLibrary.filter((t) => t.id !== req.params.id);
     if (!(await commitAdminSave(res, ["musicLibrary"]))) return;
     const baseUrl = getMediaBaseUrl(req);
@@ -4419,7 +5410,7 @@ async function startServer() {
     const list = Array.isArray(store.db.storeSettings?.socialLinks) ? store.db.storeSettings.socialLinks : [];
     res.json({ socialLinks: list });
   });
-  app.post("/api/admin/social-links", requireAuth, requireAdmin, async (req, res) => {
+  app.post("/api/admin/social-links", requirePerm("store:manage"), async (req, res) => {
     const platformRaw = String(req.body?.platform || "website").trim().toLowerCase();
     const platform = ALLOWED_SOCIAL_PLATFORMS.has(platformRaw) ? platformRaw : "website";
     const safeUrl = sanitizeSocialLinkUrl(req.body?.url, platform);
@@ -4447,7 +5438,7 @@ async function startServer() {
       storeSettings: store.db.storeSettings
     });
   });
-  app.patch("/api/admin/social-links/:id", requireAuth, requireAdmin, async (req, res) => {
+  app.patch("/api/admin/social-links/:id", requirePerm("store:manage"), async (req, res) => {
     const list = Array.isArray(store.db.storeSettings.socialLinks) ? store.db.storeSettings.socialLinks : [];
     const target = list.find((item) => item.id === req.params.id);
     if (!target) {
@@ -4475,7 +5466,7 @@ async function startServer() {
       storeSettings: store.db.storeSettings
     });
   });
-  app.delete("/api/admin/social-links/:id", requireAuth, requireAdmin, async (req, res) => {
+  app.delete("/api/admin/social-links/:id", requirePerm("store:manage"), async (req, res) => {
     const list = Array.isArray(store.db.storeSettings.socialLinks) ? store.db.storeSettings.socialLinks : [];
     const idx = list.findIndex((item) => item.id === req.params.id);
     if (idx === -1) {
@@ -4528,10 +5519,10 @@ async function startServer() {
     const visible = getNormalizedRegistrations().filter((item) => item && item.isVisible !== false);
     res.json({ registrations: visible });
   });
-  app.get("/api/admin/registrations", requireAuth, requireAdmin, (_req, res) => {
+  app.get("/api/admin/registrations", requirePerm("store:manage"), (_req, res) => {
     res.json({ registrations: getNormalizedRegistrations() });
   });
-  app.post("/api/admin/registrations", requireAuth, requireAdmin, async (req, res) => {
+  app.post("/api/admin/registrations", requirePerm("store:manage"), async (req, res) => {
     const title = String(req.body?.title || "").trim().slice(0, 120);
     if (!title) {
       res.status(400).json({ error: "Registration / certificate title is required." });
@@ -4580,7 +5571,7 @@ async function startServer() {
       registrations: getNormalizedRegistrations()
     });
   });
-  app.patch("/api/admin/registrations/:id", requireAuth, requireAdmin, async (req, res) => {
+  app.patch("/api/admin/registrations/:id", requirePerm("store:manage"), async (req, res) => {
     const list = Array.isArray(store.db.storeSettings.trustRegistrations)
       ? store.db.storeSettings.trustRegistrations
       : [];
@@ -4637,7 +5628,7 @@ async function startServer() {
       registrations: getNormalizedRegistrations()
     });
   });
-  app.delete("/api/admin/registrations/:id", requireAuth, requireAdmin, async (req, res) => {
+  app.delete("/api/admin/registrations/:id", requirePerm("store:manage"), async (req, res) => {
     const list = Array.isArray(store.db.storeSettings.trustRegistrations)
       ? store.db.storeSettings.trustRegistrations
       : [];
@@ -4657,7 +5648,7 @@ async function startServer() {
     });
   });
 
-  app.patch("/api/admin/store-settings", requireAuth, requireAdmin, async (req, res) => {
+  app.patch("/api/admin/store-settings", requirePerm("store:manage"), async (req, res) => {
     const s = store.db.storeSettings;
     if (typeof req.body?.isKitchenOpen === "boolean") s.isKitchenOpen = req.body.isKitchenOpen;
     if (typeof req.body?.isPaused === "boolean") s.isPaused = req.body.isPaused;
@@ -4707,15 +5698,15 @@ async function startServer() {
     io.emit("theme:updated", { festivalTheme: store.db.festivalTheme });
     res.json({ festivalTheme: store.db.festivalTheme });
   };
-  app.patch("/api/admin/theme", requireAuth, requireAdmin, handleThemeUpdate);
-  app.post("/api/admin/theme", requireAuth, requireAdmin, handleThemeUpdate);
-  app.patch("/api/admin/integrations", requireAuth, requireAdmin, async (req, res) => {
+  app.patch("/api/admin/theme", requirePerm("store:manage"), handleThemeUpdate);
+  app.post("/api/admin/theme", requirePerm("store:manage"), handleThemeUpdate);
+  app.patch("/api/admin/integrations", requirePerm("store:manage"), async (req, res) => {
     Object.assign(store.db.integrations, req.body || {});
     recordAudit(req.authUser, "INTEGRATIONS_UPDATED", "Platform Settings", "Updated operational thresholds");
     if (!(await commitAdminSave(res, ["integrations", "auditLogs"]))) return;
     res.json({ integrations: store.db.integrations });
   });
-  app.post("/api/admin/orders/:id/verify-payment", requireAuth, requireAdmin, (req, res) => {
+  app.post("/api/admin/orders/:id/verify-payment", requirePerm("payments:verify"), (req, res) => {
     const order = store.db.orders.find((o) => o.id === req.params.id);
     if (!order) return void res.status(404).json({ error: "Order not found." });
     const status = req.body?.status === "Rejected" ? "Rejected" : "Verified";
@@ -4776,7 +5767,7 @@ async function startServer() {
     emitOrderEvent("order:updated", order);
     res.json({ order: enrichOrderWithPartner(order), coinsReturned });
   });
-  app.post("/api/admin/orders/:id/status", requireAuth, requireAdmin, (req, res) => {
+  app.post("/api/admin/orders/:id/status", requirePerm("orders:manage"), (req, res) => {
     const order = store.db.orders.find((o) => o.id === req.params.id);
     if (!order) return void res.status(404).json({ error: "Order not found." });
     const nextStatus = req.body?.status;
@@ -4901,7 +5892,7 @@ async function startServer() {
     emitOrderEvent("order:updated", order, true);
     res.json({ order: enrichOrderWithPartner(order) });
   });
-  app.post("/api/admin/orders/:id/dispatch", requireAuth, requireAdmin, (req, res) => {
+  app.post("/api/admin/orders/:id/dispatch", requirePerm("orders:manage"), (req, res) => {
     const order = store.db.orders.find((o) => o.id === req.params.id);
     if (!order) return void res.status(404).json({ error: "Order not found." });
     if (["Cancelled", "Rejected", "Delivered"].includes(order.status)) {
@@ -5032,12 +6023,12 @@ async function startServer() {
       );
     }
     store.save({ collections: ORDER_HOT_COLLECTIONS });
-    io.emit("delivery:partners_updated", { partners: store.db.deliveryPartners });
+    emitPartnersUpdate(io);
     emitOrderEvent("order:updated", order, true);
     res.json({ order: enrichOrderWithPartner(order) });
   };
-  app.post("/api/admin/orders/:id/assign", requireAuth, requireAdmin, handleAssignRider);
-  app.post("/api/admin/orders/:id/assign-rider", requireAuth, requireAdmin, handleAssignRider);
+  app.post("/api/admin/orders/:id/assign", requirePerm("delivery:manage"), handleAssignRider);
+  app.post("/api/admin/orders/:id/assign-rider", requirePerm("delivery:manage"), handleAssignRider);
   const sanitizeMenuImageUrl = (raw) => {
     const val = String(raw || "").trim();
     if (!val) return void 0;
@@ -5100,7 +6091,7 @@ async function startServer() {
     return [];
   };
 
-  app.post("/api/admin/menu", requireAuth, requireAdmin, async (req, res) => {
+  app.post("/api/admin/menu", requirePerm("menu:manage"), async (req, res) => {
     const body = req.body || {};
     const name = String(body.name || "").trim();
     const category = String(body.category || "").trim();
@@ -5155,7 +6146,7 @@ async function startServer() {
     io.emit("menu:updated", { menuItems: store.db.menuItems.map((m) => toClientMenuItem(m, baseUrl)) });
     res.status(201).json({ item: toClientMenuItem(item, baseUrl) });
   });
-  app.patch("/api/admin/menu/:id", requireAuth, requireAdmin, async (req, res) => {
+  app.patch("/api/admin/menu/:id", requirePerm("menu:manage"), async (req, res) => {
     const item = store.db.menuItems.find((m) => m.id === req.params.id);
     if (!item) return void res.status(404).json({ error: "Menu item not found." });
     const body = req.body || {};
@@ -5210,7 +6201,7 @@ async function startServer() {
     io.emit("menu:updated", { menuItems: clientItems });
     res.json({ item: toClientMenuItem(item, baseUrl), menuItems: clientItems });
   });
-  app.delete("/api/admin/menu/:id", requireAuth, requireAdmin, async (req, res) => {
+  app.delete("/api/admin/menu/:id", requirePerm("menu:manage"), async (req, res) => {
     const existing = store.db.menuItems.find((m) => m.id === req.params.id);
     if (!existing) return void res.status(404).json({ error: "Menu item not found." });
     store.db.menuItems = store.db.menuItems.filter((m) => m.id !== req.params.id);
@@ -5220,7 +6211,7 @@ async function startServer() {
     io.emit("menu:updated", { menuItems: store.db.menuItems.map((m) => toClientMenuItem(m, baseUrl)) });
     res.json({ ok: true, id: existing.id });
   });
-  app.post("/api/admin/menu/bulk-price", requireAuth, requireAdmin, async (req, res) => {
+  app.post("/api/admin/menu/bulk-price", requirePerm("menu:manage"), async (req, res) => {
     const pct = Number(req.body?.percentChange || 0);
     if (!pct || Math.abs(pct) > 50) {
       res.status(400).json({ error: "Percentage change must be non-zero and within \xB150%." });
@@ -5239,7 +6230,7 @@ async function startServer() {
     io.emit("menu:updated", { menuItems: clientItems });
     res.json({ menuItems: clientItems });
   });
-  app.patch("/api/admin/ingredients/:id", requireAuth, requireAdmin, async (req, res) => {
+  app.patch("/api/admin/ingredients/:id", requirePerm("inventory:manage"), async (req, res) => {
     const ing = store.db.ingredients.find((i) => i.id === req.params.id);
     if (!ing) return void res.status(404).json({ error: "Ingredient not found." });
     if (typeof req.body?.addQty === "number") ing.stockQty = Math.max(0, Number((ing.stockQty + req.body.addQty).toFixed(2)));
@@ -5248,7 +6239,7 @@ async function startServer() {
     if (!(await commitAdminSave(res, ["ingredients", "auditLogs"]))) return;
     res.json({ ingredient: ing });
   });
-  app.post("/api/admin/suppliers", requireAuth, requireAdmin, async (req, res) => {
+  app.post("/api/admin/suppliers", requirePerm("inventory:manage"), async (req, res) => {
     const { name, contactPerson, phone, category, paymentTerms = "Net 7" } = req.body || {};
     if (!name || !phone) return void res.status(400).json({ error: "Supplier name and phone required." });
     const supplier = {
@@ -5265,7 +6256,7 @@ async function startServer() {
     if (!(await commitAdminSave(res, ["suppliers", "auditLogs"]))) return;
     res.status(201).json({ supplier });
   });
-  app.post("/api/admin/coupons", requireAuth, requireAdmin, async (req, res) => {
+  app.post("/api/admin/coupons", requirePerm("finance:manage"), async (req, res) => {
     const {
       code,
       title,
@@ -5303,7 +6294,7 @@ async function startServer() {
     if (!(await commitAdminSave(res, ["coupons", "auditLogs", "activities"]))) return;
     res.status(201).json({ coupon });
   });
-  app.patch("/api/admin/coupons/:id", requireAuth, requireAdmin, async (req, res) => {
+  app.patch("/api/admin/coupons/:id", requirePerm("finance:manage"), async (req, res) => {
     const coupon = store.db.coupons.find((c) => c.id === req.params.id);
     if (!coupon) return void res.status(404).json({ error: "Coupon not found." });
     if (typeof req.body?.code === "string" && req.body.code.trim()) coupon.code = req.body.code.trim().toUpperCase();
@@ -5323,7 +6314,7 @@ async function startServer() {
     if (!(await commitAdminSave(res, ["coupons", "auditLogs"]))) return;
     res.json({ coupon });
   });
-  app.delete("/api/admin/coupons/:id", requireAuth, requireAdmin, async (req, res) => {
+  app.delete("/api/admin/coupons/:id", requirePerm("finance:manage"), async (req, res) => {
     const existing = store.db.coupons.find((c) => c.id === req.params.id);
     if (!existing) return void res.status(404).json({ error: "Coupon not found." });
     store.db.coupons = store.db.coupons.filter((c) => c.id !== req.params.id);
@@ -5331,7 +6322,7 @@ async function startServer() {
     if (!(await commitAdminSave(res, ["coupons", "auditLogs"]))) return;
     res.json({ ok: true });
   });
-  app.post("/api/admin/expenses", requireAuth, requireAdmin, async (req, res) => {
+  app.post("/api/admin/expenses", requirePerm("finance:manage"), async (req, res) => {
     const { title, category = "Operations", amount, paymentMode = "UPI", note = "" } = req.body || {};
     if (!title || Number(amount) <= 0) return void res.status(400).json({ error: "Expense title and positive amount required." });
     const entry = {
@@ -5349,7 +6340,7 @@ async function startServer() {
     if (!(await commitAdminSave(res, ["expenses", "auditLogs"]))) return;
     res.status(201).json({ expense: entry });
   });
-  app.post("/api/admin/delivery-notices", requireAuth, requireAdmin, async (req, res) => {
+  app.post("/api/admin/delivery-notices", requirePerm("delivery:manage"), async (req, res) => {
     const { title, message, priority = "normal" } = req.body || {};
     if (!title || !message) return void res.status(400).json({ error: "Notice title and message required." });
     const notice = {
@@ -5363,25 +6354,55 @@ async function startServer() {
     store.db.deliveryNotices.unshift(notice);
     recordAudit(req.authUser, "RIDER_NOTICE_POSTED", notice.title, notice.priority);
     if (!(await commitAdminSave(res, ["deliveryNotices", "auditLogs"]))) return;
-    io.emit("delivery:notices_updated", { notices: store.db.deliveryNotices });
+    io.to("admin").emit("delivery:notices_updated", { notices: store.db.deliveryNotices });
+    for (const p of store.db.deliveryPartners || []) {
+      if (p?.id) io.to(`partner:${p.id}`).emit("delivery:notices_updated", { notices: store.db.deliveryNotices });
+    }
     res.status(201).json({ notice });
   });
-  app.post("/api/admin/delivery-partners/:id/settle-cod", requireAuth, requireAdmin, async (req, res) => {
+  app.post("/api/admin/delivery-partners/:id/settle-cod", requirePerm("finance:manage"), async (req, res) => {
     const partner = store.db.deliveryPartners.find((p) => p.id === req.params.id);
     if (!partner) return void res.status(404).json({ error: "Partner not found." });
     const cleared = partner.codCashHeld;
     partner.codCashHeld = 0;
     recordAudit(req.authUser, "COD_SETTLED", partner.name, `Settled \u20B9${cleared} via ${req.body?.method || "UPI QR"} (${partner.upiId})`);
     if (!(await commitAdminSave(res, ["deliveryPartners", "auditLogs"]))) return;
-    io.emit("delivery:partners_updated", { partners: store.db.deliveryPartners });
+    emitPartnersUpdate(io);
     res.json({ partner });
   });
-  app.patch("/api/admin/users/:id/role", requireAuth, requireAdmin, async (req, res) => {
+  app.patch("/api/admin/users/:id/role", requirePerm("roles:manage"), async (req, res) => {
     const target = store.db.users.find((u) => u.id === req.params.id);
     if (!target) return void res.status(404).json({ error: "User not found." });
-    const nextRole = req.body?.role;
+    const nextRole = String(req.body?.role || "").trim().toLowerCase();
+    const allowedRoles = new Set(["customer", ...ADMIN_ROLES]);
+    if (!allowedRoles.has(nextRole)) {
+      return void res.status(400).json({ error: `Invalid role "${nextRole}".` });
+    }
+    if (target.id === req.authUser.id && !isSuperAdminRole(req.authUser.role)) {
+      recordAudit(req.authUser, "PERMISSION_ESCALATION_ATTEMPT", target.id, "Blocked attempt to modify own role", {
+        category: "SECURITY",
+        resourceType: "permission",
+        targetUserId: target.id,
+        result: "DENIED",
+        severity: "CRITICAL"
+      });
+      return void res.status(403).json({ error: "You cannot modify your own role." });
+    }
+    if (isSuperAdminRole(target.role) && !isSuperAdminRole(req.authUser.role)) {
+      return void res.status(403).json({ error: "Only Super Admin can change another Super Admin role." });
+    }
+    const prevRole = target.role;
     target.role = nextRole;
-    recordAudit(req.authUser, "RBAC_ROLE_CHANGED", target.email, `Role -> ${nextRole}`);
+    recordAudit(req.authUser, "RBAC_ROLE_CHANGED", target.id, `Role changed from ${prevRole} to ${nextRole}`, {
+      category: "PERMISSION",
+      resourceType: "role",
+      resourceId: target.id,
+      targetUserId: target.id,
+      oldValues: { role: prevRole },
+      newValues: { role: nextRole },
+      result: "SUCCESS",
+      severity: isSuperAdminRole(nextRole) || isSuperAdminRole(prevRole) ? "CRITICAL" : "WARNING"
+    });
     if (!(await commitAdminSave(res, ["users", "auditLogs"]))) return;
     res.json({ user: sanitizeUser(target) });
   });
@@ -6012,7 +7033,7 @@ async function startServer() {
     store.save();
     res.json({ challenge: ch });
   });
-  app.patch("/api/admin/charcha/posts/:id", requireAuth, requireAdmin, async (req, res) => {
+  app.patch("/api/admin/charcha/posts/:id", requirePerm("content:manage"), async (req, res) => {
     const post = store.db.communityPosts.find((p) => p.id === req.params.id);
     if (!post) return void res.status(404).json({ error: "Post not found." });
     if (typeof req.body?.isPaused === "boolean") post.isPaused = req.body.isPaused;
@@ -6022,7 +7043,7 @@ async function startServer() {
     io.emit("community:post_created", { post });
     res.json({ post });
   });
-  app.delete("/api/admin/charcha/posts/:id", requireAuth, requireAdmin, async (req, res) => {
+  app.delete("/api/admin/charcha/posts/:id", requirePerm("content:manage"), async (req, res) => {
     const existing = store.db.communityPosts.find((p) => p.id === req.params.id);
     if (!existing) return void res.status(404).json({ error: "Post not found." });
     store.db.communityPosts = store.db.communityPosts.filter((p) => p.id !== req.params.id);
@@ -6032,7 +7053,7 @@ async function startServer() {
     io.emit("community:post_created", { at: Date.now() });
     res.json({ ok: true });
   });
-  app.patch("/api/admin/charcha/projects/:id", requireAuth, requireAdmin, async (req, res) => {
+  app.patch("/api/admin/charcha/projects/:id", requirePerm("content:manage"), async (req, res) => {
     const project = store.db.projects.find((p) => p.id === req.params.id);
     if (!project) return void res.status(404).json({ error: "Project not found." });
     if (typeof req.body?.title === "string" && req.body.title.trim()) project.title = req.body.title.trim();
@@ -6049,7 +7070,7 @@ async function startServer() {
     io.emit("project:updated", { project });
     res.json({ project });
   });
-  app.delete("/api/admin/charcha/projects/:id", requireAuth, requireAdmin, async (req, res) => {
+  app.delete("/api/admin/charcha/projects/:id", requirePerm("content:manage"), async (req, res) => {
     const existing = store.db.projects.find((p) => p.id === req.params.id);
     if (!existing) return void res.status(404).json({ error: "Project not found." });
     store.db.projects = store.db.projects.filter((p) => p.id !== req.params.id);
@@ -6059,7 +7080,7 @@ async function startServer() {
     io.emit("project:updated", { at: Date.now() });
     res.json({ ok: true });
   });
-  app.patch("/api/admin/charcha/challenges/:id", requireAuth, requireAdmin, async (req, res) => {
+  app.patch("/api/admin/charcha/challenges/:id", requirePerm("content:manage"), async (req, res) => {
     const ch = store.db.challenges.find((c) => c.id === req.params.id);
     if (!ch) return void res.status(404).json({ error: "Challenge not found." });
     if (typeof req.body?.title === "string" && req.body.title.trim()) ch.title = req.body.title.trim();
@@ -6074,7 +7095,7 @@ async function startServer() {
     io.emit("project:updated", { at: Date.now() });
     res.json({ challenge: ch });
   });
-  app.delete("/api/admin/charcha/challenges/:id", requireAuth, requireAdmin, async (req, res) => {
+  app.delete("/api/admin/charcha/challenges/:id", requirePerm("content:manage"), async (req, res) => {
     const existing = store.db.challenges.find((c) => c.id === req.params.id);
     if (!existing) return void res.status(404).json({ error: "Challenge not found." });
     store.db.challenges = store.db.challenges.filter((c) => c.id !== req.params.id);
@@ -6145,6 +7166,7 @@ async function startServer() {
     const lines = [
       "User-agent: *",
       "Allow: /",
+      "Allow: /menu",
       "Allow: /community",
       "Allow: /indore/",
       "Allow: /terms",
@@ -6153,6 +7175,7 @@ async function startServer() {
       "Allow: /influencer-partnership",
       "Allow: /ipptermsandcondition",
       "Allow: /ipp/apply",
+      "Disallow: /orders",
       "Disallow: /admin",
       "Disallow: /admin/login",
       "Disallow: /delivery-partner",
@@ -6170,6 +7193,7 @@ async function startServer() {
     const today = new Date().toISOString().slice(0, 10);
     const urls = [
       { loc: `${baseUrl}/`, changefreq: "daily", priority: "1.0" },
+      { loc: `${baseUrl}/menu`, changefreq: "daily", priority: "0.95" },
       { loc: `${baseUrl}/community`, changefreq: "daily", priority: "0.9" },
       { loc: `${baseUrl}/indore/vijay-nagar`, changefreq: "weekly", priority: "0.85" },
       { loc: `${baseUrl}/indore/bhawarkuan`, changefreq: "weekly", priority: "0.85" },
