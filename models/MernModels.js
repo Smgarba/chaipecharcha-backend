@@ -29,7 +29,15 @@ const IngredientModel = buildEntityModel("Ingredient", "ingredients", "id");
 const RecipeMappingModel = buildEntityModel("RecipeMapping", "recipemappings", "menuItemId");
 const SupplierModel = buildEntityModel("Supplier", "suppliers", "id");
 const ExpenseEntryModel = buildEntityModel("ExpenseEntry", "expenseentries", "id");
-const AuditLogModel = buildEntityModel("AuditLog", "auditlogs", "id");
+const AuditLogModel = buildEntityModel("AuditLog", "auditlogs", "id", [
+  "timestamp",
+  "actorAdminId",
+  "action",
+  "category",
+  "result",
+  "resourceId",
+  "severity"
+]);
 const SupportTicketModel = buildEntityModel("SupportTicket", "supporttickets", "id", ["ticketNumber", "status"]);
 const TapriStoryModel = buildEntityModel("TapriStory", "tapristories", "id");
 const PromoBannerModel = buildEntityModel("PromoBanner", "promobanners", "id");
